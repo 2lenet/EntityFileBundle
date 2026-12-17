@@ -7,6 +7,7 @@ use League\Flysystem\FilesystemOperator;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Lle\EntityFileBundle\Exception\EntityFileException;
+use Lle\EntityFileBundle\Exception\FileTypeNotAllowedException;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\HttpFoundation\File\File;
@@ -23,6 +24,9 @@ class EntityFileManager
         "application/octet-stream",
         "inode/x-empty",
     ];
+
+    /** C0 and C1 controls, DEL, and the characters that change the direction of the text (RLO...) */
+    private const FORBIDDEN_NAME_CHARACTERS = '/[\x00-\x1F\x7F\x{80}-\x{9F}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
 
     /** Size of the "path" column of the EntityFile, and of a file name on most file systems */
     public const MAX_PATH_LENGTH = 255;
@@ -118,12 +122,23 @@ class EntityFileManager
      * Create and write an EntityFile
      *
      * @param object $entity entity to link to the file
-     * @param resource|File|string $data file contents
+     * @param resource|File|string $data file contents, an UploadedFile is checked by isAllowed()
      * @param string $name name of the file
      * @return EntityFileInterface the new EntityFile
+     * @throws FileTypeNotAllowedException if an UploadedFile is refused by the type options
      */
     public function save(object $entity, $data, string $name): EntityFileInterface
     {
+        // What a client sends is checked here too, not only by the upload route: an import or a command
+        // that passes it on does not bypass the type check
+        if ($data instanceof UploadedFile && !$this->isAllowed($data)) {
+            throw new FileTypeNotAllowedException(sprintf(
+                "The type of the file \"%s\" is not accepted by the configuration \"%s\".",
+                $data->getClientOriginalName(),
+                $this->configName,
+            ));
+        }
+
         $entityFile = $this->create($entity, $name);
         $this->write($entityFile, $data);
 
@@ -298,6 +313,15 @@ class EntityFileManager
      */
     public function isAllowed(File $file): bool
     {
+        // Control and bidirectional characters hide the real extension of a name once displayed
+        // (an invalid UTF-8 name makes preg_match() return false: refused too)
+        if (
+            $file instanceof UploadedFile
+            && preg_match(self::FORBIDDEN_NAME_CHARACTERS, $file->getClientOriginalName()) !== 0
+        ) {
+            return false;
+        }
+
         if ($this->getIncludedMimeTypes() === [] && $this->getExcludedMimeTypes() === []) {
             return true;
         }
@@ -400,9 +424,15 @@ class EntityFileManager
         return $this->config["excluded_mime_types"] ?? [];
     }
 
+    /**
+     * Trailing dots and spaces are dropped first: Windows ignores them, so "shell.php." is "shell.php" there,
+     * and pathinfo() finds no extension, or "php ", in these names.
+     */
     private function getExtension(File $file): string
     {
-        return strtolower($file instanceof UploadedFile ? $file->getClientOriginalExtension() : $file->getExtension());
+        $name = $file instanceof UploadedFile ? $file->getClientOriginalName() : $file->getFilename();
+
+        return strtolower(pathinfo(rtrim($name, ". \t\n\r\0\x0B"), PATHINFO_EXTENSION));
     }
 
     protected function getStorage(string $configName): FilesystemOperator

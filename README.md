@@ -299,6 +299,12 @@ The type is detected from the contents. When the contents are inconclusive (`tex
 the extension decides: a CSV is `text/csv`, not `text/plain`, so list the precise type (`text/csv`, `application/json`...).
 This detected type is also the one stored and sent as `Content-Type`.
 
+The extension is read once the trailing dots and spaces of the name are dropped (`shell.php.` and `shell.php ` are `php` files, as they are on Windows).
+A name with a control character (including NUL), a character that changes the direction of the text (which hides an extension once displayed), or an invalid UTF-8 sequence is always refused, even without any list.
+
+With `excluded_mime_types`, a list of extensions is refused whatever the types (`Configuration::DEFAULT_EXCLUDED_EXTENSIONS`): PHP and server-side scripts, Windows executables and scripts
+(`exe`, `bat`, `ps1`, `vbs`, `lnk`...), `sh`, Java archives and the Office documents with macros (`docm`, `xlsm`, `pptm`...).
+
 Files already stored with a type that is no longer accepted are no longer displayed in the browser, only downloaded.
 
 > :warning: **Do not accept `image/svg+xml`, `text/html` or `application/xhtml+xml` on a configuration served inline:** they could run scripts on your domain.
@@ -319,6 +325,9 @@ The check is also available in your own code:
 ```php
 $manager->isAllowed($file); // Symfony File or UploadedFile
 ```
+
+`save()` runs this check itself on an `UploadedFile` (what a client sent) and throws a `Lle\EntityFileBundle\Exception\FileTypeNotAllowedException` if it is refused.
+A `File` or a string made by your application is not checked: its name is yours, not a client's.
 
 ### Access file contents
 

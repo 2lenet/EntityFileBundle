@@ -6,6 +6,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use League\Flysystem\FilesystemOperator;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFile;
+use Lle\EntityFileBundle\Exception\FileTypeNotAllowedException;
 use Lle\EntityFileBundle\Service\EntityFileManager;
 use Lle\EntityFileBundle\Tests\Fixtures\Report;
 use Doctrine\ORM\Mapping\UniqueConstraint;
@@ -13,6 +14,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\DependencyInjection\ServiceLocator;
+use Symfony\Component\HttpFoundation\File\File;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 class EntityFileManagerTest extends TestCase
@@ -91,6 +93,17 @@ class EntityFileManagerTest extends TestCase
         yield "shell script" => ["#!/bin/sh\nrm -rf /\n", "run.sh", false];
         yield "shell script without extension" => ["#!/bin/sh\nrm -rf /\n", "run", false];
         yield "HTML" => ["<html><body><script>alert(1)</script></body></html>", "page.html", false];
+        yield "Word document with macros" => ["not really a document", "report.docm", false];
+        yield "Excel document with macros" => ["not really a document", "report.xlsm", false];
+        yield "PowerShell script" => ["Get-ChildItem", "run.ps1", false];
+        yield "VBScript" => ["MsgBox 1", "run.vbs", false];
+        yield "WAR archive" => [$png, "app.war", false];
+        yield "Windows shortcut" => [$png, "link.lnk", false];
+        yield "control character in the name" => [$png, "logo\x01.png", false];
+        yield "NUL in the name" => [$png, "logo.php\0.png", false];
+        yield "right-to-left override hides the extension" => [$png, "photo\u{202E}gpj.png", false];
+        yield "invalid UTF-8 in the name" => [$png, "logo\xFF.png", false];
+        yield "accents are fine" => [$png, "reçu été.png", true];
         // finfo detects image/gif: only the extension refuses it, and pathinfo() does not return "php" for these names
         yield "polyglot named with a trailing dot" => ["GIF89a<?php system(\$_GET['c']); ?>", "shell.php.", false];
         yield "polyglot named with a trailing space" => ["GIF89a<?php system(\$_GET['c']); ?>", "shell.php ", false];
@@ -169,6 +182,71 @@ class EntityFileManagerTest extends TestCase
         $path = $manager->create(new Report(1), str_repeat("a", $manager->getMaxNameLength()))->getPath();
 
         self::assertSame(EntityFileManager::MAX_PATH_LENGTH, strlen((string)$path));
+    }
+
+    public function testIncludedMimeTypesRefuseAnExtensionHiddenByTrailingDotsAndSpaces(): void
+    {
+        $manager = $this->createManager(["image/gif"]);
+        $gif = "GIF89a<?php system(\$_GET['c']); ?>";
+
+        self::assertTrue($manager->isAllowed($this->createUploadedFile($gif, "logo.gif")));
+        // the extension is "gif" once the trailing dots and spaces are dropped
+        self::assertTrue($manager->isAllowed($this->createUploadedFile($gif, "logo.gif. ")));
+        self::assertFalse($manager->isAllowed($this->createUploadedFile($gif, "logo.php.")));
+    }
+
+    public function testControlCharactersAreRefusedWithoutAnyRestriction(): void
+    {
+        $manager = $this->createManager([], []);
+
+        self::assertTrue($manager->isAllowed($this->createUploadedFile("hello", "notes.txt")));
+        self::assertFalse($manager->isAllowed($this->createUploadedFile("hello", "notes\x07.txt")));
+    }
+
+    // S7: the type check is not only the one of the upload route
+
+    public function testSaveRefusesAnUploadedFileOfARefusedType(): void
+    {
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::never())->method("writeStream");
+        $storage->expects(self::never())->method("write");
+        $manager = $this->createManager([], Configuration::DEFAULT_EXCLUDED_MIME_TYPES, $storage);
+        $file = $this->createUploadedFile("GIF89a<?php system(\$_GET['c']); ?>", "shell.php.");
+
+        $this->expectException(FileTypeNotAllowedException::class);
+
+        $manager->save(new Report(1), $file, "shell.php.");
+    }
+
+    public function testSaveAcceptsAnUploadedFileOfAnAcceptedType(): void
+    {
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::once())->method("writeStream");
+        $storage->method("fileSize")->willReturn(8);
+        $storage->method("mimeType")->willReturn("text/plain");
+        $manager = $this->createManager([], Configuration::DEFAULT_EXCLUDED_MIME_TYPES, $storage);
+
+        $entityFile = $manager->save(new Report(1), $this->createUploadedFile("contents", "notes.txt"), "notes.txt");
+
+        self::assertSame("notes.txt", $entityFile->getName());
+    }
+
+    public function testSaveDoesNotCheckAFileOfTheApplication(): void
+    {
+        // a generated file (export, import...) has a name chosen by the application, not by a client
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::once())->method("writeStream");
+        $storage->method("fileSize")->willReturn(8);
+        $storage->method("mimeType")->willReturn("text/plain");
+        $manager = $this->createManager([], Configuration::DEFAULT_EXCLUDED_MIME_TYPES, $storage);
+
+        $path = (string)tempnam(sys_get_temp_dir(), "entity_file_test");
+        file_put_contents($path, "contents");
+        $this->tmpFiles[] = $path;
+
+        $manager->save(new Report(1), new File($path), "export");
+
+        self::addToAssertionCount(1);
     }
 
     public function testEmptyExcludedMimeTypesAcceptEveryType(): void
