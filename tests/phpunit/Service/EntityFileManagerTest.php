@@ -8,6 +8,7 @@ use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFile;
 use Lle\EntityFileBundle\Service\EntityFileManager;
 use Lle\EntityFileBundle\Tests\Fixtures\Report;
+use Doctrine\ORM\Mapping\UniqueConstraint;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
@@ -108,6 +109,21 @@ class EntityFileManagerTest extends TestCase
         }
 
         self::assertCount(50, array_unique($paths));
+    }
+
+    public function testCreatePathIsNotGuessableFromTheNameAndTheTime(): void
+    {
+        $path = (string)$this->createManager([])->create(new Report(1), "scan.pdf")->getPath();
+
+        self::assertMatchesRegularExpression("/^[0-9a-f]{32}_scan\\.pdf$/", $path);
+    }
+
+    public function testEntityFileHasAUniqueIndexOnItsConfigurationAndPath(): void
+    {
+        $constraints = (new \ReflectionClass(EntityFile::class))->getAttributes(UniqueConstraint::class);
+
+        self::assertCount(1, $constraints);
+        self::assertSame(["config_name", "path"], $constraints[0]->newInstance()->columns);
     }
 
     public function testCreateKeepsTheOriginalNameOfTheFile(): void

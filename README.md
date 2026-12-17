@@ -96,6 +96,8 @@ $this->em->flush();
 
 * I want to have a dynamic path in my file structure!
 
+The path of the file is a random prefix followed by this name (`<random>_you/can/do/this`), so the first directory carries the prefix. Read it with `$entityFile->getPath()`.
+
 ```php
 $manager = $entityFileLoader->get("seller_logos");
 
@@ -133,6 +135,15 @@ flysystem:
 > (for files) executable by every account of the machine. In YAML write the permissions in decimal (`416` is `0640`, `488` is `0750`):
 > a number with a leading zero is not read as octal by every version of Symfony YAML, and is not an integer for the configuration.
 
+#### Upgrade from 1.3: unique path
+
+The table `lle_entity_file` gets a unique index on `(config_name, path)`. Generate and run a migration (`make:migration`): it fails if two rows already share a path,
+which the old `time()_name` paths allowed when two files of the same name were sent within the same second. Look for them first:
+```sql
+SELECT config_name, path, COUNT(*) FROM lle_entity_file GROUP BY config_name, path HAVING COUNT(*) > 1;
+```
+Those rows share one stored file (the second upload overwrote the first one): decide which one to keep. If you use your own `entity_file_class`, add the same index to it.
+
 #### Upgrade from 1.3: permissions of the existing files
 
 The default storage used to create files and directories with the permissions `0777`. Only the new ones get the new permissions: change the existing ones by hand,
@@ -164,7 +175,9 @@ Two routes are available:
 * lle_entityfile_entityfile_read (requires configName and id)  
 Example: /lle-entity-file/seller_logos/1
 * lle_entityfile_entityfile_readbypath (requires configName and path)  
-  Example: /lle-entity-file/seller_logos?path=2le.png
+  Example: /lle-entity-file/seller_logos?path=0f8e5c1d2b7a4e3f9a6d1c0b8e7f2a43_2le.png  
+  The path is the one of the EntityFile (`$entityFile->getPath()`): a random prefix, an underscore and the name given to `save()`.
+  It is unique in a configuration, and cannot be guessed from the name of the file. Generate the URL with the router, do not build it by hand.
 
 A file is only found through the configuration it was uploaded with: its `role`, `disposition`, `included_mime_types` and `excluded_mime_types` always apply.
 
@@ -185,7 +198,11 @@ operation_reports:
     role_delete: "ROLE_ADMIN"
 ```
 
-`role_write` is checked against the entity the file is attached to, `role` and `role_delete` against the file itself (matters for a custom voter).
+`role`, `role_write` and `role_delete` are all checked against the entity the file is attached to (`class` of the configuration), then `role` and `role_delete` against the file itself too.
+A voter written for these roles must therefore accept both subjects. A file whose entity no longer exists is not found.
+
+> :warning: **`ROLE_USER` alone does not separate your entities from each other:** with the default roles, every logged in user reaches the files of every entity.
+> Use roles, or a voter on the entity, as soon as users must not see each other's data (several customers, several owners...).
 
 * I want the files to be public !
 

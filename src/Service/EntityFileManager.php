@@ -171,9 +171,17 @@ class EntityFileManager
             ->setEntityId(method_exists($entity, 'getId') ? $entity->getId() : null)
             ->setConfigName($this->configName)
             ->setName($name)
-            ->setPath(time() . "_" . $name);
+            ->setPath(self::generatePathPrefix() . "_" . $name);
 
         return $entityFile;
+    }
+
+    /**
+     * Random, so that two files of the same name never share a path, whatever the entity and the time.
+     */
+    private static function generatePathPrefix(): string
+    {
+        return bin2hex(random_bytes(16));
     }
 
     /**
