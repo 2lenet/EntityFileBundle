@@ -336,6 +336,11 @@ class EntityFileManager
         return $this->storage;
     }
 
+    public function getConfigName(): string
+    {
+        return $this->configName;
+    }
+
     /** @return array<string, mixed> */
     public function getConfig(): array
     {

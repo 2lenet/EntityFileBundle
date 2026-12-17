@@ -56,6 +56,12 @@ class EntityFileBrickFactory extends AbstractBasicBrickFactory
     {
         $manager = $this->loader->get($configName);
         $config = $manager->getConfig();
+
+        // The files are listed with the entity they are attached to, as the controller reads them
+        if (!$this->security->isGranted($config["role"], $resource)) {
+            return [];
+        }
+
         $files = $manager->get($resource);
 
         $result = [];

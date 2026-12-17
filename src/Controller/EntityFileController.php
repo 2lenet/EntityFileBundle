@@ -14,6 +14,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\String\Slugger\AsciiSlugger;
 use Symfony\Contracts\Translation\TranslatorInterface;
@@ -37,23 +38,7 @@ class EntityFileController extends AbstractController
     public function read(string $configName, mixed $id): StreamedResponse
     {
         $manager = $this->entityFileLoader->get($configName);
-
-        $config = $manager->getConfig();
-
-        /** @var class-string $entityClass */
-        $entityClass = $config["entity_file_class"];
-
-        /** @var EntityFileInterface|null $entityFile */
-        $entityFile = $this->em
-            ->getRepository($entityClass)
-            ->find($id);
-
-        // The role and options of another configuration must not apply to this file
-        if (!$entityFile || $entityFile->getConfigName() !== $configName) {
-            throw $this->createNotFoundException();
-        }
-
-        $this->denyAccessUnlessGranted($config["role"], $entityFile);
+        $entityFile = $this->loadAuthorized($manager, "role", ["id" => $id]);
 
         return $this->getStreamedResponse($entityFile, $manager);
     }
@@ -61,27 +46,8 @@ class EntityFileController extends AbstractController
     #[Route("/{configName}", methods: ["GET"])]
     public function readByPath(string $configName, Request $request): StreamedResponse
     {
-        $path = $request->query->get("path");
         $manager = $this->entityFileLoader->get($configName);
-
-        $config = $manager->getConfig();
-
-        /** @var class-string $entityClass */
-        $entityClass = $config["entity_file_class"];
-
-        /** @var EntityFileInterface|null $entityFile */
-        $entityFile = $this->em
-            ->getRepository($entityClass)
-            ->findOneBy([
-                "path" => $path,
-                "configName" => $configName,
-            ]);
-
-        if (!$entityFile) {
-            throw $this->createNotFoundException();
-        }
-
-        $this->denyAccessUnlessGranted($config["role"], $entityFile);
+        $entityFile = $this->loadAuthorized($manager, "role", ["path" => $request->query->get("path")]);
 
         return $this->getStreamedResponse($entityFile, $manager);
     }
@@ -90,23 +56,7 @@ class EntityFileController extends AbstractController
     public function delete(string $configName, mixed $id): JsonResponse
     {
         $manager = $this->entityFileLoader->get($configName);
-
-        $config = $manager->getConfig();
-
-        /** @var class-string $entityClass */
-        $entityClass = $config["entity_file_class"];
-
-        /** @var EntityFileInterface|null $entityFile */
-        $entityFile = $this->em
-            ->getRepository($entityClass)
-            ->find($id);
-
-        // The role and options of another configuration must not apply to this file
-        if (!$entityFile || $entityFile->getConfigName() !== $configName) {
-            throw $this->createNotFoundException();
-        }
-
-        $this->denyAccessUnlessGranted($config["role_delete"], $entityFile);
+        $entityFile = $this->loadAuthorized($manager, "role_delete", ["id" => $id]);
 
         $manager->delete($entityFile);
 
@@ -116,31 +66,54 @@ class EntityFileController extends AbstractController
     #[Route("/{configName}", methods: ["DELETE"])]
     public function deleteByPath(string $configName, Request $request): JsonResponse
     {
-        $path = $request->query->get("path");
         $manager = $this->entityFileLoader->get($configName);
-
-        $config = $manager->getConfig();
-
-        /** @var class-string $entityClass */
-        $entityClass = $config["entity_file_class"];
-
-        /** @var EntityFileInterface|null $entityFile */
-        $entityFile = $this->em
-            ->getRepository($entityClass)
-            ->findOneBy([
-                "path" => $path,
-                "configName" => $configName,
-            ]);
-
-        if (!$entityFile) {
-            throw $this->createNotFoundException();
-        }
-
-        $this->denyAccessUnlessGranted($config["role_delete"], $entityFile);
+        $entityFile = $this->loadAuthorized($manager, "role_delete", ["path" => $request->query->get("path")]);
 
         $manager->delete($entityFile);
 
         return new JsonResponse();
+    }
+
+    /**
+     * Load a file of this configuration and check the role against the entity it is attached to,
+     * which is the subject the voters of the application know (its client, its owner...),
+     * and then against the file itself.
+     *
+     * @param "role"|"role_delete" $roleKey the option holding the role to check
+     * @param array{id: mixed}|array{path: mixed} $criteria the file to load, by id or by path
+     * @throws NotFoundHttpException if the file, or the entity it is attached to, does not exist
+     */
+    private function loadAuthorized(EntityFileManager $manager, string $roleKey, array $criteria): EntityFileInterface
+    {
+        $config = $manager->getConfig();
+        $configName = $manager->getConfigName();
+
+        /** @var class-string $entityFileClass */
+        $entityFileClass = $config["entity_file_class"];
+        $repository = $this->em->getRepository($entityFileClass);
+
+        /** @var EntityFileInterface|null $entityFile */
+        $entityFile = array_key_exists("id", $criteria)
+            ? $repository->find($criteria["id"])
+            : $repository->findOneBy(["path" => $criteria["path"], "configName" => $configName]);
+
+        // The role and options of another configuration must not apply to this file
+        if (!$entityFile || $entityFile->getConfigName() !== $configName) {
+            throw $this->createNotFoundException();
+        }
+
+        /** @var class-string $entityClass */
+        $entityClass = $config["class"];
+        $entity = $this->em->find($entityClass, $entityFile->getEntityId());
+
+        if (!$entity) {
+            throw $this->createNotFoundException();
+        }
+
+        $this->denyAccessUnlessGranted($config[$roleKey], $entity);
+        $this->denyAccessUnlessGranted($config[$roleKey], $entityFile);
+
+        return $entityFile;
     }
 
     private function getStreamedResponse(EntityFileInterface $entityFile, EntityFileManager $manager): StreamedResponse
