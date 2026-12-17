@@ -36,7 +36,9 @@ class EntityFileBrickFactory extends AbstractBasicBrickFactory
 
         $resource = $brickConfigurator->getDataSource()->get($this->getRequest()->attributes->get("id"));
         $files = $this->getFiles($brickConfigurator->getConfigName(), $resource);
-        $extensions = $this->loader->get($brickConfigurator->getConfigName())->getAllowedExtensions();
+        $manager = $this->loader->get($brickConfigurator->getConfigName());
+        $extensions = $manager->getAllowedExtensions();
+        $config = $manager->getConfig();
 
         $view = new BrickView($brickConfigurator);
         $view
@@ -44,6 +46,9 @@ class EntityFileBrickFactory extends AbstractBasicBrickFactory
             ->setData([
                 "files" => $files,
                 "resource" => $resource,
+                // The server refuses anyway, the dropzone must not promise what it will refuse
+                "canWrite" => $this->security->isGranted($config["role_write"], $resource),
+                "canDelete" => $this->security->isGranted($config["role_delete"], $resource),
                 // Dropzone format, empty without "included_mime_types": Dropzone cannot exclude, the server checks
                 "acceptedFiles" => implode(",", array_map(fn (string $extension) => "." . $extension, $extensions)),
             ])
