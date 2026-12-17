@@ -42,6 +42,7 @@ class EntityFileControllerTest extends TestCase
 
     private string $directory;
     private FilesystemOperator $storage;
+    private FilesystemOperator $localStorage;
     /** @var EntityManagerInterface&MockObject */
     private EntityManagerInterface $em;
     /** @var EntityRepository<EntityFileInterface>&MockObject */
@@ -57,7 +58,7 @@ class EntityFileControllerTest extends TestCase
     protected function setUp(): void
     {
         $this->directory = sys_get_temp_dir() . "/entity_file_controller_" . bin2hex(random_bytes(6));
-        $this->storage = new Filesystem(new LocalFilesystemAdapter($this->directory));
+        $this->localStorage = $this->storage = new Filesystem(new LocalFilesystemAdapter($this->directory));
         $this->storage->write(self::CONFIG . "/" . self::FILE_PATH, "contents");
 
         $this->report = new Report(self::REPORT_ID);
@@ -137,7 +138,7 @@ class EntityFileControllerTest extends TestCase
 
     protected function tearDown(): void
     {
-        $this->storage->deleteDirectory(self::CONFIG);
+        $this->localStorage->deleteDirectory(self::CONFIG);
         if (is_dir($this->directory)) {
             rmdir($this->directory);
         }
@@ -202,6 +203,51 @@ class EntityFileControllerTest extends TestCase
         yield "read by path" => ["readByPath"];
         yield "delete" => ["delete"];
         yield "delete by path" => ["deleteByPath"];
+    }
+
+    // S5: the response ends normally, whatever the kind of worker, and a lost file is a 404
+
+    public function testReadSendsTheContentsAndClosesTheStream(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $stream = fopen("php://memory", "w+b");
+        self::assertIsResource($stream);
+        fwrite($stream, "contents");
+        rewind($stream);
+
+        $storage = $this->createStub(FilesystemOperator::class);
+        $storage->method("readStream")->willReturn($stream);
+        $this->storage = $storage;
+
+        $response = $this->createController()->read(self::CONFIG, self::FILE_ID);
+
+        ob_start();
+        try {
+            // an exit() in the callback would stop PHPUnit here
+            $response->sendContent();
+        } finally {
+            $output = ob_get_clean();
+        }
+
+        self::assertSame("contents", $output);
+        self::assertFalse(is_resource($stream), "The stream must be closed once the response is sent.");
+    }
+
+    #[DataProvider("provideReadActions")]
+    public function testReadOfAFileMissingFromTheStorageIsNotFound(string $action): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $this->storage->delete(self::CONFIG . "/" . self::FILE_PATH);
+
+        $this->expectException(NotFoundHttpException::class);
+
+        $this->callAction($action);
+    }
+
+    public static function provideReadActions(): iterable
+    {
+        yield "read" => ["read"];
+        yield "read by path" => ["readByPath"];
     }
 
     // S4: the name is checked before anything is written, and no file is left without a row

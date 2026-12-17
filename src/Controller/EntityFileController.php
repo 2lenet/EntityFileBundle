@@ -6,6 +6,8 @@ use Doctrine\ORM\EntityManagerInterface;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Lle\EntityFileBundle\Service\EntityFileLoader;
 use Lle\EntityFileBundle\Service\EntityFileManager;
+use League\Flysystem\UnableToReadFile;
+use Psr\Log\LoggerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\Form\Extension\Core\Type\FileType;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -34,6 +36,7 @@ class EntityFileController extends AbstractController
         private EntityManagerInterface $em,
         private EntityFileLoader $entityFileLoader,
         private ?TranslatorInterface $translator = null,
+        private ?LoggerInterface $logger = null,
     )
     {
     }
@@ -122,7 +125,19 @@ class EntityFileController extends AbstractController
 
     private function getStreamedResponse(EntityFileInterface $entityFile, EntityFileManager $manager): StreamedResponse
     {
-        $resource = $manager->readStream($entityFile);
+        try {
+            $resource = $manager->readStream($entityFile);
+        } catch (UnableToReadFile $exception) {
+            // The row exists, the contents do not: a lost file is not a server error for the visitor
+            $this->logger?->error("The stored file of an EntityFile cannot be read.", [
+                "configName" => $manager->getConfigName(),
+                "id" => method_exists($entityFile, "getId") ? $entityFile->getId() : null,
+                "path" => $entityFile->getPath(),
+                "exception" => $exception,
+            ]);
+
+            throw $this->createNotFoundException();
+        }
         $name = (string)$entityFile->getName() ?: "file";
 
         // Slug the basename only: slugging the whole name turns "toto.docx" into "toto-docx",
@@ -143,8 +158,13 @@ class EntityFileController extends AbstractController
         );
 
         return new StreamedResponse(function () use ($resource) {
-            fpassthru($resource);
-            exit();
+            try {
+                fpassthru($resource);
+            } finally {
+                if (is_resource($resource)) {
+                    fclose($resource);
+                }
+            }
         }, 200, [
             "Content-Type" => $allowed ? $entityFile->getMimeType() : "application/octet-stream",
             "Content-Length" => $entityFile->getSize(),
