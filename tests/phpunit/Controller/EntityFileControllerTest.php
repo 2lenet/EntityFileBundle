@@ -1,0 +1,275 @@
+<?php
+
+namespace Lle\EntityFileBundle\Tests\Controller;
+
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\EntityRepository;
+use League\Flysystem\Filesystem;
+use League\Flysystem\FilesystemOperator;
+use League\Flysystem\Local\LocalFilesystemAdapter;
+use Lle\EntityFileBundle\Controller\EntityFileController;
+use Lle\EntityFileBundle\Entity\EntityFile;
+use Lle\EntityFileBundle\Entity\EntityFileInterface;
+use Lle\EntityFileBundle\Service\EntityFileLoader;
+use Lle\EntityFileBundle\Tests\Fixtures\Report;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\DependencyInjection\Container;
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
+use Symfony\Component\DependencyInjection\ServiceLocator;
+use Symfony\Component\Form\Extension\HttpFoundation\HttpFoundationExtension;
+use Symfony\Component\Form\Forms;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
+use Symfony\Component\Security\Core\Exception\AccessDeniedException;
+
+/**
+ * The files are only reachable through their parent entity: the application voters know the parent
+ * (its client, its owner...), not the EntityFile.
+ */
+class EntityFileControllerTest extends TestCase
+{
+    private const CONFIG = "reports";
+    private const FILE_ID = 12;
+    private const REPORT_ID = 7;
+    private const FILE_PATH = "1700000000_scan.txt";
+
+    private string $directory;
+    private FilesystemOperator $storage;
+    /** @var EntityManagerInterface&MockObject */
+    private EntityManagerInterface $em;
+    /** @var EntityRepository<EntityFileInterface>&MockObject */
+    private EntityRepository $repository;
+    private EntityFileController $controller;
+
+    /** @var string[] roles granted on the parent entity, every role is granted on the EntityFile */
+    private array $rolesGrantedOnReport = [];
+
+    private ?Report $report;
+    private EntityFile $entityFile;
+
+    protected function setUp(): void
+    {
+        $this->directory = sys_get_temp_dir() . "/entity_file_controller_" . bin2hex(random_bytes(6));
+        $this->storage = new Filesystem(new LocalFilesystemAdapter($this->directory));
+        $this->storage->write(self::CONFIG . "/" . self::FILE_PATH, "contents");
+
+        $this->report = new Report(self::REPORT_ID);
+        $this->entityFile = (new EntityFile())
+            ->setId(self::FILE_ID)
+            ->setEntityId(self::REPORT_ID)
+            ->setConfigName(self::CONFIG)
+            ->setName("scan.txt")
+            ->setPath(self::FILE_PATH)
+            ->setMimeType("text/plain")
+            ->setSize(8);
+
+        $this->repository = $this->createMock(EntityRepository::class);
+        $this->repository->method("find")->willReturnCallback(
+            fn ($id) => (int)$id === self::FILE_ID ? $this->entityFile : null
+        );
+        $this->repository->method("findOneBy")->willReturnCallback(
+            fn (array $criteria) => $criteria["path"] === self::FILE_PATH && $criteria["configName"] === self::CONFIG
+                ? $this->entityFile
+                : null
+        );
+
+        $this->em = $this->createMock(EntityManagerInterface::class);
+        $this->em->method("getRepository")->willReturn($this->repository);
+        $this->em->method("find")->willReturnCallback(
+            fn (string $class, $id) => $class === Report::class && (int)$id === self::REPORT_ID ? $this->report : null
+        );
+
+        $parameters = new ParameterBag([
+            "lle.entity_file.configurations" => [
+                self::CONFIG => [
+                    "storage_adapter" => "storage",
+                    "class" => Report::class,
+                    "entity_file_class" => EntityFile::class,
+                    "role" => "ROLE_REPORT_READ",
+                    "role_write" => "ROLE_REPORT_WRITE",
+                    "role_delete" => "ROLE_REPORT_DELETE",
+                    "disposition" => "inline",
+                    "included_mime_types" => [],
+                    "excluded_mime_types" => [],
+                ],
+            ],
+        ]);
+        $loader = new EntityFileLoader(
+            $parameters,
+            new ServiceLocator(["storage" => fn () => $this->storage]),
+            $this->em,
+        );
+
+        $checker = $this->createStub(AuthorizationCheckerInterface::class);
+        $checker->method("isGranted")->willReturnCallback(
+            fn (mixed $attribute, mixed $subject = null) => $subject instanceof Report
+                ? in_array($attribute, $this->rolesGrantedOnReport, true)
+                : true
+        );
+
+        $container = new Container();
+        $container->set("security.authorization_checker", $checker);
+        $container->set("form.factory", Forms::createFormFactoryBuilder()->addExtension(new HttpFoundationExtension())->getFormFactory());
+
+        $this->controller = new EntityFileController($this->em, $loader);
+        $this->controller->setContainer($container);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->storage->deleteDirectory(self::CONFIG);
+        if (is_dir($this->directory)) {
+            rmdir($this->directory);
+        }
+    }
+
+    // S1: reading and deleting a file are decided on its parent entity, not on the file alone
+
+    #[DataProvider("provideActions")]
+    public function testActionIsRefusedWhenTheParentIsNotGranted(string $action): void
+    {
+        $this->rolesGrantedOnReport = [];
+
+        try {
+            $this->callAction($action);
+            self::fail("The file of an entity the user cannot access must be refused.");
+        } catch (AccessDeniedException) {
+            // expected
+        }
+
+        self::assertTrue($this->storage->fileExists(self::CONFIG . "/" . self::FILE_PATH));
+    }
+
+    #[DataProvider("provideActions")]
+    public function testActionIsRefusedWhenTheParentIsGrantedAnotherRole(string $action): void
+    {
+        // each action has its own role, checked on the parent too
+        $this->rolesGrantedOnReport = array_values(array_diff(
+            ["ROLE_REPORT_READ", "ROLE_REPORT_WRITE", "ROLE_REPORT_DELETE"],
+            [self::roleOf($action)],
+        ));
+
+        $this->expectException(AccessDeniedException::class);
+
+        $this->callAction($action);
+    }
+
+    #[DataProvider("provideActions")]
+    public function testActionIsAllowedWhenTheParentIsGranted(string $action): void
+    {
+        $this->rolesGrantedOnReport = [self::roleOf($action)];
+
+        $response = $this->callAction($action);
+
+        self::assertInstanceOf(self::isRead($action) ? StreamedResponse::class : Response::class, $response);
+        self::assertSame(!self::isRead($action), !$this->storage->fileExists(self::CONFIG . "/" . self::FILE_PATH));
+    }
+
+    #[DataProvider("provideActions")]
+    public function testActionIsNotFoundWhenTheParentNoLongerExists(string $action): void
+    {
+        $this->report = null;
+        $this->rolesGrantedOnReport = [self::roleOf($action)];
+
+        $this->expectException(NotFoundHttpException::class);
+
+        $this->callAction($action);
+    }
+
+    public static function provideActions(): iterable
+    {
+        yield "read" => ["read"];
+        yield "read by path" => ["readByPath"];
+        yield "delete" => ["delete"];
+        yield "delete by path" => ["deleteByPath"];
+    }
+
+    // S4: the name is checked before anything is written, and no file is left without a row
+
+    public function testAddFileRefusesAFileNameThatDoesNotFitInThePathColumn(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+
+        $response = $this->callAddFile(str_repeat("a", 250) . ".txt");
+
+        self::assertGreaterThanOrEqual(400, $response->getStatusCode());
+        self::assertLessThan(500, $response->getStatusCode());
+        self::assertSame([], $this->storedPaths());
+    }
+
+    public function testAddFileRemovesTheStoredFileWhenTheDatabaseRefusesTheRow(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $this->em->method("flush")->willThrowException(new \RuntimeException("database is down"));
+
+        try {
+            $this->callAddFile("scan.txt");
+        } catch (\RuntimeException) {
+            // the failure may be reported or converted to a response, but nothing may stay on the disk
+        }
+
+        self::assertSame([], $this->storedPaths());
+    }
+
+    private function callAction(string $action): Response
+    {
+        return match ($action) {
+            "read" => $this->controller->read(self::CONFIG, self::FILE_ID),
+            "readByPath" => $this->controller->readByPath(
+                self::CONFIG,
+                new Request(["path" => self::FILE_PATH]),
+            ),
+            "delete" => $this->controller->delete(self::CONFIG, self::FILE_ID),
+            "deleteByPath" => $this->controller->deleteByPath(
+                self::CONFIG,
+                new Request(["path" => self::FILE_PATH]),
+            ),
+        };
+    }
+
+    private function callAddFile(string $clientName): Response
+    {
+        $path = (string)tempnam(sys_get_temp_dir(), "entity_file_upload");
+        file_put_contents($path, "contents");
+        $file = new UploadedFile($path, $clientName, "text/plain", null, true);
+
+        try {
+            return $this->controller->addFile(
+                self::CONFIG,
+                self::REPORT_ID,
+                Request::create("/", "POST", [], [], ["file" => $file]),
+            );
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    /**
+     * @return string[] the files of this configuration, but the one every test starts with
+     */
+    private function storedPaths(): array
+    {
+        $this->storage->delete(self::CONFIG . "/" . self::FILE_PATH);
+
+        return $this->storage->listContents(self::CONFIG, true)
+            ->filter(fn ($item) => $item->isFile())
+            ->map(fn ($item) => $item->path())
+            ->toArray();
+    }
+
+    private static function roleOf(string $action): string
+    {
+        return self::isRead($action) ? "ROLE_REPORT_READ" : "ROLE_REPORT_DELETE";
+    }
+
+    private static function isRead(string $action): bool
+    {
+        return str_starts_with($action, "read");
+    }
+}

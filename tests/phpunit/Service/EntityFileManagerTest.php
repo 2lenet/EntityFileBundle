@@ -5,7 +5,9 @@ namespace Lle\EntityFileBundle\Tests\Service;
 use Doctrine\ORM\EntityManagerInterface;
 use League\Flysystem\FilesystemOperator;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
+use Lle\EntityFileBundle\Entity\EntityFile;
 use Lle\EntityFileBundle\Service\EntityFileManager;
+use Lle\EntityFileBundle\Tests\Fixtures\Report;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
@@ -88,7 +90,31 @@ class EntityFileManagerTest extends TestCase
         yield "shell script" => ["#!/bin/sh\nrm -rf /\n", "run.sh", false];
         yield "shell script without extension" => ["#!/bin/sh\nrm -rf /\n", "run", false];
         yield "HTML" => ["<html><body><script>alert(1)</script></body></html>", "page.html", false];
+        // finfo detects image/gif: only the extension refuses it, and pathinfo() does not return "php" for these names
+        yield "polyglot named with a trailing dot" => ["GIF89a<?php system(\$_GET['c']); ?>", "shell.php.", false];
+        yield "polyglot named with a trailing space" => ["GIF89a<?php system(\$_GET['c']); ?>", "shell.php ", false];
         yield "SVG" => ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "logo.svg", false];
+    }
+
+    // S3: two files with the same name never share a path, even created within the same second
+
+    public function testCreateGivesADifferentPathToEveryFileOfTheSameName(): void
+    {
+        $manager = $this->createManager([]);
+
+        $paths = [];
+        for ($i = 0; $i < 50; $i++) {
+            $paths[] = $manager->create(new Report($i % 2 + 1), "scan.pdf")->getPath();
+        }
+
+        self::assertCount(50, array_unique($paths));
+    }
+
+    public function testCreateKeepsTheOriginalNameOfTheFile(): void
+    {
+        $entityFile = $this->createManager([])->create(new Report(1), "scan.pdf");
+
+        self::assertSame("scan.pdf", $entityFile->getName());
     }
 
     public function testEmptyExcludedMimeTypesAcceptEveryType(): void
@@ -167,6 +193,7 @@ class EntityFileManagerTest extends TestCase
             "lle.entity_file.configurations" => [
                 "test" => [
                     "storage_adapter" => "storage",
+                    "entity_file_class" => EntityFile::class,
                     "included_mime_types" => $includedMimeTypes,
                     "excluded_mime_types" => $excludedMimeTypes,
                 ],

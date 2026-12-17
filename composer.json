@@ -8,6 +8,11 @@
             "Lle\\EntityFileBundle\\": "src/"
         }
     },
+    "autoload-dev": {
+        "psr-4": {
+            "Lle\\EntityFileBundle\\Tests\\": "tests/phpunit/"
+        }
+    },
     "authors": [
         {
             "name": "2LE"
