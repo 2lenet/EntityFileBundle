@@ -133,6 +133,44 @@ class EntityFileManagerTest extends TestCase
         self::assertSame("scan.pdf", $entityFile->getName());
     }
 
+    // S4: a file is written as a stream, it is never loaded whole in memory
+
+    public function testSaveWritesAFileAsAStream(): void
+    {
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::once())->method("writeStream")->willReturnCallback(
+            function (string $path, $stream): void {
+                self::assertIsResource($stream);
+                self::assertSame("contents", stream_get_contents($stream));
+            }
+        );
+        $storage->expects(self::never())->method("write");
+        $storage->method("fileSize")->willReturn(8);
+        $storage->method("mimeType")->willReturn("text/plain");
+
+        $file = $this->createUploadedFile("contents", "scan.txt");
+        $this->createManager([], [], $storage)->save(new Report(1), $file, "scan.txt");
+    }
+
+    public function testDiscardRemovesTheStoredFileAndNeverThrows(): void
+    {
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::once())->method("delete")
+            ->with(self::stringStartsWith("test/"))
+            ->willThrowException(new \RuntimeException("storage is down"));
+
+        $manager = $this->createManager([], [], $storage);
+        $manager->discard($manager->create(new Report(1), "scan.txt"));
+    }
+
+    public function testMaxNameLengthLeavesRoomForThePrefixInThePathColumn(): void
+    {
+        $manager = $this->createManager([]);
+        $path = $manager->create(new Report(1), str_repeat("a", $manager->getMaxNameLength()))->getPath();
+
+        self::assertSame(EntityFileManager::MAX_PATH_LENGTH, strlen((string)$path));
+    }
+
     public function testEmptyExcludedMimeTypesAcceptEveryType(): void
     {
         $manager = $this->createManager([], []);
@@ -203,7 +241,11 @@ class EntityFileManagerTest extends TestCase
      * @param string[] $includedMimeTypes already normalized, see Configuration
      * @param string[] $excludedMimeTypes already normalized, see Configuration
      */
-    private function createManager(array $includedMimeTypes, array $excludedMimeTypes = []): EntityFileManager
+    private function createManager(
+        array $includedMimeTypes,
+        array $excludedMimeTypes = [],
+        ?FilesystemOperator $storage = null,
+    ): EntityFileManager
     {
         $parameters = new ParameterBag([
             "lle.entity_file.configurations" => [
@@ -215,7 +257,7 @@ class EntityFileManagerTest extends TestCase
                 ],
             ],
         ]);
-        $storage = $this->createStub(FilesystemOperator::class);
+        $storage ??= $this->createStub(FilesystemOperator::class);
 
         return new EntityFileManager(
             $parameters,

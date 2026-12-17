@@ -19,6 +19,38 @@ class ConfigurationTest extends TestCase
         self::assertSame(["text/x-php"], $config["excluded_mime_types"]);
     }
 
+    public function testSizeAndNumberOfFilesAreNotLimitedByDefault(): void
+    {
+        $config = $this->process([]);
+
+        self::assertNull($config["max_size"]);
+        self::assertNull($config["max_files"]);
+    }
+
+    public function testSizeAndNumberOfFilesCanBeLimited(): void
+    {
+        $config = $this->process(["max_size" => 5242880, "max_files" => 3]);
+
+        self::assertSame(5242880, $config["max_size"]);
+        self::assertSame(3, $config["max_files"]);
+    }
+
+    #[DataProvider("provideInvalidLimits")]
+    public function testLimitsMustBePositiveIntegers(string $option, mixed $value): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process([$option => $value]);
+    }
+
+    public static function provideInvalidLimits(): iterable
+    {
+        yield "max_size 0" => ["max_size", 0];
+        yield "max_size negative" => ["max_size", -1];
+        yield "max_size text" => ["max_size", "5M"];
+        yield "max_files 0" => ["max_files", 0];
+    }
+
     public function testExecutableTypesAreExcludedByDefault(): void
     {
         $config = $this->process([]);

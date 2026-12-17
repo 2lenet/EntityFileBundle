@@ -220,6 +220,20 @@ zip_reports:
     disposition: "attachment"
 ```
 
+### Limit the size and the number of files
+
+By default the bundle sets no limit: only `upload_max_filesize` and `post_max_size` of PHP apply, which you should keep low. Two options are checked by the server on every upload:
+```yaml
+operation_reports:
+    # ...
+    max_size: 5242880 # bytes (5 MB), per file
+    max_files: 10     # per entity
+```
+A file that is too large is refused with a 413, an entity that already has `max_files` files with a 422. The browser (Dropzone) only displays the error, it is not a control.
+
+A file name longer than 222 characters is refused with a 400: the stored path, with its random prefix, must fit in the 255 characters of the `path` column.
+Files are written to the storage as a stream, and a file that could not be saved in the database is removed from the storage again.
+
 ### Restrict accepted file types
 
 Two options restrict the types the upload route accepts. **Declare only one of them**: a configuration declaring both

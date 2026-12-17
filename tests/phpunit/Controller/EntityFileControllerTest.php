@@ -25,6 +25,7 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
 use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 
@@ -85,6 +86,14 @@ class EntityFileControllerTest extends TestCase
             fn (string $class, $id) => $class === Report::class && (int)$id === self::REPORT_ID ? $this->report : null
         );
 
+        $this->controller = $this->createController();
+    }
+
+    /**
+     * @param array<string, mixed> $options options of the configuration, on top of the ones of the tests
+     */
+    private function createController(array $options = []): EntityFileController
+    {
         $parameters = new ParameterBag([
             "lle.entity_file.configurations" => [
                 self::CONFIG => [
@@ -97,7 +106,7 @@ class EntityFileControllerTest extends TestCase
                     "disposition" => "inline",
                     "included_mime_types" => [],
                     "excluded_mime_types" => [],
-                ],
+                ] + $options,
             ],
         ]);
         $loader = new EntityFileLoader(
@@ -115,10 +124,15 @@ class EntityFileControllerTest extends TestCase
 
         $container = new Container();
         $container->set("security.authorization_checker", $checker);
+        $router = $this->createStub(UrlGeneratorInterface::class);
+        $router->method("generate")->willReturn("/url");
+        $container->set("router", $router);
         $container->set("form.factory", Forms::createFormFactoryBuilder()->addExtension(new HttpFoundationExtension())->getFormFactory());
 
-        $this->controller = new EntityFileController($this->em, $loader);
-        $this->controller->setContainer($container);
+        $controller = new EntityFileController($this->em, $loader);
+        $controller->setContainer($container);
+
+        return $controller;
     }
 
     protected function tearDown(): void
@@ -217,6 +231,43 @@ class EntityFileControllerTest extends TestCase
         self::assertSame([], $this->storedPaths());
     }
 
+    public function testAddFileRefusesAFileLargerThanMaxSize(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $controller = $this->createController(["max_size" => 4]);
+
+        $response = $this->callAddFile("scan.txt", $controller);
+
+        self::assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $response->getStatusCode());
+        self::assertSame([], $this->storedPaths());
+    }
+
+    public function testAddFileAcceptsAFileOfExactlyMaxSize(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $controller = $this->createController(["max_size" => 8]);
+
+        // 8 bytes: "contents"
+        $response = $this->callAddFile("scan.txt", $controller);
+
+        self::assertSame(Response::HTTP_OK, $response->getStatusCode());
+    }
+
+    public function testAddFileRefusesAFileWhenTheEntityHasReachedMaxFiles(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $this->repository->method("count")->with([
+            "configName" => self::CONFIG,
+            "entityId" => self::REPORT_ID,
+        ])->willReturn(2);
+        $controller = $this->createController(["max_files" => 2]);
+
+        $response = $this->callAddFile("scan.txt", $controller);
+
+        self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
+        self::assertSame([], $this->storedPaths());
+    }
+
     private function callAction(string $action): Response
     {
         return match ($action) {
@@ -233,14 +284,14 @@ class EntityFileControllerTest extends TestCase
         };
     }
 
-    private function callAddFile(string $clientName): Response
+    private function callAddFile(string $clientName, ?EntityFileController $controller = null): Response
     {
         $path = (string)tempnam(sys_get_temp_dir(), "entity_file_upload");
         file_put_contents($path, "contents");
         $file = new UploadedFile($path, $clientName, "text/plain", null, true);
 
         try {
-            return $this->controller->addFile(
+            return ($controller ?? $this->controller)->addFile(
                 self::CONFIG,
                 self::REPORT_ID,
                 Request::create("/", "POST", [], [], ["file" => $file]),

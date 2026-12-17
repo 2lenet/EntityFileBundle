@@ -26,6 +26,10 @@ class EntityFileController extends AbstractController
     private const REFUSED_TYPE_MESSAGE = "This file type is not accepted.";
     private const REFUSED_TYPE_WITH_EXTENSIONS_MESSAGE = "This file type is not accepted. Accepted extensions: %extensions%.";
 
+    private const NAME_TOO_LONG_MESSAGE = "This file name is too long: %max% characters at most.";
+    private const TOO_LARGE_MESSAGE = "This file is too large: %max% at most.";
+    private const TOO_MANY_FILES_MESSAGE = "This entity cannot have more than %max% files.";
+
     public function __construct(
         private EntityManagerInterface $em,
         private EntityFileLoader $entityFileLoader,
@@ -176,6 +180,31 @@ class EntityFileController extends AbstractController
             /** @var UploadedFile $file */
             $file = $form->getData();
 
+            if (strlen($file->getClientOriginalName()) > $manager->getMaxNameLength()) {
+                return $this->getErrorResponse(
+                    self::NAME_TOO_LONG_MESSAGE,
+                    ["%max%" => (string)$manager->getMaxNameLength()],
+                    Response::HTTP_BAD_REQUEST,
+                );
+            }
+
+            $maxSize = $manager->getMaxSize();
+            if ($maxSize !== null && (int)$file->getSize() > $maxSize) {
+                return $this->getErrorResponse(
+                    self::TOO_LARGE_MESSAGE,
+                    ["%max%" => round($maxSize / 1048576, 1) . " MB"],
+                    Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
+                );
+            }
+
+            if ($manager->hasReachedMaxFiles($entity)) {
+                return $this->getErrorResponse(
+                    self::TOO_MANY_FILES_MESSAGE,
+                    ["%max%" => (string)$config["max_files"]],
+                    Response::HTTP_UNPROCESSABLE_ENTITY,
+                );
+            }
+
             if (!$manager->isAllowed($file)) {
                 return $this->getRefusedTypeResponse($manager);
             }
@@ -185,8 +214,15 @@ class EntityFileController extends AbstractController
             $entityFile = $manager->save($entity, $file, $path);
             $entityFile->setName($file->getClientOriginalName());
 
-            $this->em->persist($entityFile);
-            $this->em->flush();
+            // The contents are stored before the row: without it, nothing could ever delete them
+            try {
+                $this->em->persist($entityFile);
+                $this->em->flush();
+            } catch (\Throwable $exception) {
+                $manager->discard($entityFile);
+
+                throw $exception;
+            }
 
             $url = $this->generateUrl("lle_entityfile_entityfile_readbypath", [
                 "configName" => $configName,
@@ -212,19 +248,30 @@ class EntityFileController extends AbstractController
         return new Response(null, 400);
     }
 
-    /**
-     * Dropzone displays the "error" key of a JSON response.
-     */
     private function getRefusedTypeResponse(EntityFileManager $manager): JsonResponse
     {
         $extensions = $manager->getAllowedExtensions();
         // With "excluded_mime_types", every extension but a long list is accepted: nothing useful to list
         $id = $extensions === [] ? self::REFUSED_TYPE_MESSAGE : self::REFUSED_TYPE_WITH_EXTENSIONS_MESSAGE;
-        $parameters = ["%extensions%" => implode(", ", $extensions)];
+
+        return $this->getErrorResponse(
+            $id,
+            ["%extensions%" => implode(", ", $extensions)],
+            Response::HTTP_UNSUPPORTED_MEDIA_TYPE,
+        );
+    }
+
+    /**
+     * Dropzone displays the "error" key of a JSON response.
+     *
+     * @param array<string, string> $parameters
+     */
+    private function getErrorResponse(string $id, array $parameters, int $status): JsonResponse
+    {
         $message = $this->translator
             ? $this->translator->trans($id, $parameters, "LleEntityFileBundle")
             : strtr($id, $parameters);
 
-        return new JsonResponse(["error" => $message], Response::HTTP_UNSUPPORTED_MEDIA_TYPE);
+        return new JsonResponse(["error" => $message], $status);
     }
 }

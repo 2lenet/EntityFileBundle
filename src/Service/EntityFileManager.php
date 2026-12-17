@@ -24,6 +24,12 @@ class EntityFileManager
         "inode/x-empty",
     ];
 
+    /** Size of the "path" column of the EntityFile, and of a file name on most file systems */
+    public const MAX_PATH_LENGTH = 255;
+
+    /** Length of the random prefix and of the underscore, see generatePathPrefix() */
+    private const PATH_PREFIX_LENGTH = 33;
+
     private FilesystemOperator $storage;
 
     /** @var array<string, mixed> */
@@ -200,7 +206,17 @@ class EntityFileManager
                 $this->storage->writeStream($path, $data);
                 break;
             case $data instanceof File:
-                $this->storage->write($path, $data->getContent());
+                // A stream, not getContent(): the whole file would be loaded in the memory of PHP
+                $stream = fopen($data->getPathname(), "rb");
+                if ($stream === false) {
+                    throw new EntityFileException(sprintf("Cannot read the file \"%s\".", $data->getPathname()));
+                }
+
+                try {
+                    $this->storage->writeStream($path, $stream);
+                } finally {
+                    fclose($stream);
+                }
                 break;
             case is_string($data):
             default:
@@ -214,6 +230,56 @@ class EntityFileManager
 
         $entityFile->setMimeType($mimeType);
         $entityFile->setSize($size);
+    }
+
+    /**
+     * Remove the stored contents of an EntityFile that has no row in the database (the flush failed).
+     * Never throws: it runs while another error is being handled.
+     */
+    public function discard(EntityFileInterface $entityFile): void
+    {
+        try {
+            $this->storage->delete($this->configName . "/" . $entityFile->getPath());
+        } catch (\Throwable) {
+            // nothing more can be done, and the original error matters more
+        }
+    }
+
+    /**
+     * @return int the longest name that gives a path that fits in the "path" column, with its random prefix
+     */
+    public function getMaxNameLength(): int
+    {
+        return self::MAX_PATH_LENGTH - self::PATH_PREFIX_LENGTH;
+    }
+
+    /**
+     * @return int|null the "max_size" option, in bytes
+     */
+    public function getMaxSize(): ?int
+    {
+        /** @var int|null */
+        return $this->config["max_size"] ?? null;
+    }
+
+    /**
+     * @return bool true if the "max_files" option is set and this entity already has that many files
+     */
+    public function hasReachedMaxFiles(object $entity): bool
+    {
+        $maxFiles = $this->config["max_files"] ?? null;
+
+        if ($maxFiles === null) {
+            return false;
+        }
+
+        /** @var class-string $entityClass */
+        $entityClass = $this->config["entity_file_class"];
+
+        return $this->em->getRepository($entityClass)->count([
+            "configName" => $this->configName,
+            "entityId" => method_exists($entity, "getId") ? $entity->getId() : null,
+        ]) >= (int)$maxFiles;
     }
 
     /**

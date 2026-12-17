@@ -152,6 +152,11 @@ class Configuration implements ConfigurationInterface
                             ->scalarNode("role_write")->defaultValue(self::DEFAULT_ROLE)->end()
                             ->scalarNode("role_delete")->defaultValue(self::DEFAULT_ROLE)->end()
                             ->scalarNode("disposition")->defaultValue(HeaderUtils::DISPOSITION_INLINE)->end()
+                            // In bytes, checked by the server on every upload. null: no limit of its own, only
+                            // upload_max_filesize and post_max_size of PHP apply.
+                            ->integerNode("max_size")->min(1)->defaultNull()->end()
+                            // Per entity and per configuration. null: no limit.
+                            ->integerNode("max_files")->min(1)->defaultNull()->end()
                             // Only these types are accepted, empty: no inclusion list.
                             // An unknown type has no extension, so every file would be refused.
                             ->append($this->createMimeTypesNode("included_mime_types", [], true))

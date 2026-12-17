@@ -1,2 +1,5 @@
 "This file type is not accepted. Accepted extensions: %extensions%.": "Ce type de fichier n'est pas accepté. Extensions acceptées : %extensions%."
 "This file type is not accepted.": "Ce type de fichier n'est pas accepté."
+"This file name is too long: %max% characters at most.": "Le nom de ce fichier est trop long : %max% caractères au maximum."
+"This file is too large: %max% at most.": "Ce fichier est trop volumineux : %max% au maximum."
+"This entity cannot have more than %max% files.": "Cet élément ne peut pas avoir plus de %max% fichiers."
