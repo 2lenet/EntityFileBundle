@@ -2,8 +2,10 @@
 
 namespace Lle\EntityFileBundle\Tests\DependencyInjection;
 
+use Lle\EntityFileBundle\Crudit\Brick\EntityFileBrickFactory;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\DependencyInjection\LleEntityFileExtension;
+use Lle\EntityFileBundle\Service\EntityFileLoader;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 
@@ -33,5 +35,35 @@ class LleEntityFileExtensionTest extends TestCase
             ],
             $storage["options"]["permissions"],
         );
+    }
+
+    public function testBrickIsRegisteredWhenCruditIsInstalled(): void
+    {
+        $container = $this->load(["FrameworkBundle" => "x", "LleCruditBundle" => "x"]);
+
+        self::assertTrue($container->hasDefinition(EntityFileBrickFactory::class));
+        self::assertArrayHasKey("crudit.brick", $container->getDefinition(EntityFileBrickFactory::class)->getTags());
+    }
+
+    public function testBrickIsNotRegisteredWithoutCrudit(): void
+    {
+        $container = $this->load(["FrameworkBundle" => "x"]);
+
+        self::assertFalse($container->hasDefinition(EntityFileBrickFactory::class));
+        self::assertTrue($container->hasDefinition(EntityFileLoader::class));
+    }
+
+    /**
+     * @param array<string, string> $bundles
+     */
+    private function load(array $bundles): ContainerBuilder
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter("kernel.project_dir", "/project");
+        $container->setParameter("kernel.bundles", $bundles);
+
+        (new LleEntityFileExtension())->load([], $container);
+
+        return $container;
     }
 }
