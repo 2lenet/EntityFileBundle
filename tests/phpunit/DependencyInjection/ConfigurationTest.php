@@ -3,6 +3,8 @@
 namespace Lle\EntityFileBundle\Tests\DependencyInjection;
 
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
+use Lle\EntityFileBundle\Entity\EntityFileInterface;
+use Lle\EntityFileBundle\Tests\Fixtures\Report;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -130,6 +132,53 @@ class ConfigurationTest extends TestCase
         self::assertSame("ROLE_USER", $config["role_delete"]);
     }
 
+    public function testDispositionIsInlineByDefaultAndCanBeAttachment(): void
+    {
+        self::assertSame("inline", $this->process([])["disposition"]);
+        self::assertSame("attachment", $this->process(["disposition" => "attachment"])["disposition"]);
+    }
+
+    public function testUnknownDispositionIsRefusedWhenTheConfigurationIsLoaded(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(["disposition" => "download"]);
+    }
+
+    public function testFilesAreDeletedWithTheirEntityByDefault(): void
+    {
+        self::assertTrue($this->process([])["delete_with_entity"]);
+        self::assertFalse($this->process(["delete_with_entity" => false])["delete_with_entity"]);
+    }
+
+    public function testUnknownClassIsRefusedWhenTheConfigurationIsLoaded(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage("App\\Entity\\Missing");
+
+        $this->process(["class" => "App\\Entity\\Missing"]);
+    }
+
+    public function testInterfaceIsAcceptedAsClass(): void
+    {
+        // resolved by Doctrine (resolve_target_entities), as Hermes does for its templates
+        self::assertSame(EntityFileInterface::class, $this->process(["class" => EntityFileInterface::class])["class"]);
+    }
+
+    #[DataProvider("provideInvalidEntityFileClasses")]
+    public function testEntityFileClassMustImplementTheInterface(string $class): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(["entity_file_class" => $class]);
+    }
+
+    public static function provideInvalidEntityFileClasses(): iterable
+    {
+        yield "missing class" => ["App\\Entity\\MissingFile"];
+        yield "class without the interface" => [Report::class];
+    }
+
     public function testRolesAreIndependent(): void
     {
         $config = $this->process(["role_write" => "ROLE_EDITOR", "role_delete" => "ROLE_ADMIN"]);
@@ -147,7 +196,7 @@ class ConfigurationTest extends TestCase
     {
         $config = (new Processor())->processConfiguration(new Configuration(), [[
             "configurations" => [
-                "test" => ["class" => "App\\Entity\\Test"] + $options,
+                "test" => $options + ["class" => Report::class],
             ],
         ]]);
 

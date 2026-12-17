@@ -153,10 +153,12 @@ class EntityFileManager
      */
     public function delete(EntityFileInterface $entityFile): void
     {
-        $this->storage->delete($this->configName . "/" . $entityFile->getPath());
-
+        // The row first: if the database refuses, the file is still there for the row that stays.
+        // The other way round, a row would point to a file that no longer exists.
         $this->em->remove($entityFile);
         $this->em->flush();
+
+        $this->discard($entityFile);
     }
 
     /**
@@ -185,11 +187,21 @@ class EntityFileManager
      */
     public function create(object $entity, string $name): EntityFileInterface
     {
+        $entityId = method_exists($entity, 'getId') ? $entity->getId() : null;
+
+        // entityId is an integer column: no UUID or text identifier, and the entity must be flushed first
+        if (!is_int($entityId) && !(is_string($entityId) && ctype_digit($entityId))) {
+            throw new EntityFileException(sprintf(
+                "The entity \"%s\" has no integer identifier (persist and flush it before attaching a file).",
+                $entity::class,
+            ));
+        }
+
         /** @var EntityFileInterface $entityFile */
         $entityFile = new $this->config["entity_file_class"]();
 
         $entityFile
-            ->setEntityId(method_exists($entity, 'getId') ? $entity->getId() : null)
+            ->setEntityId((int)$entityId)
             ->setConfigName($this->configName)
             ->setName($name)
             ->setPath(self::generatePathPrefix() . "_" . $name);

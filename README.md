@@ -135,6 +135,11 @@ flysystem:
 > (for files) executable by every account of the machine. In YAML write the permissions in decimal (`416` is `0640`, `488` is `0750`):
 > a number with a leading zero is not read as octal by every version of Symfony YAML, and is not an integer for the configuration.
 
+#### Upgrade from 1.3: configuration checks
+
+`class` and `entity_file_class` must be existing classes (`entity_file_class` implementing `EntityFileInterface`), and `disposition` must be `inline` or `attachment`:
+a mistake is now an error at `cache:clear`, not at the first request.
+
 #### Upgrade from 1.3: unique path
 
 The table `lle_entity_file` gets a unique index on `(config_name, path)`. Generate and run a migration (`make:migration`): it fails if two rows already share a path,
@@ -337,6 +342,16 @@ $manager = $entityFileLoader->get("seller_logos");
 $manager->read($file);
 $manager->readStream($file);
 ```
+
+### Files of a removed entity
+
+When an entity is removed with the ORM (`$em->remove($entity)`), the files of every configuration whose `class` it is are removed too: the rows in the same flush,
+the stored contents once the flush went through. Disable it for a configuration with `delete_with_entity: false`.
+
+A DQL or SQL `DELETE`, a `TRUNCATE` or a database cascade trigger nothing: delete the files yourself (`$manager->get($entity)` then `$manager->delete($file)`) before.
+
+The files are linked to their entity by an integer `entityId`, without a foreign key. An entity with a UUID or a text identifier is refused by `save()` and `create()`
+(`EntityFileException`), like an entity that was not flushed yet and has no identifier.
 
 ### Delete a file
 ```php

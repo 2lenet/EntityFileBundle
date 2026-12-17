@@ -6,6 +6,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use League\Flysystem\FilesystemOperator;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFile;
+use Lle\EntityFileBundle\Exception\EntityFileException;
 use Lle\EntityFileBundle\Exception\FileTypeNotAllowedException;
 use Lle\EntityFileBundle\Service\EntityFileManager;
 use Lle\EntityFileBundle\Tests\Fixtures\Report;
@@ -137,6 +138,64 @@ class EntityFileManagerTest extends TestCase
 
         self::assertCount(1, $constraints);
         self::assertSame(["config_name", "path"], $constraints[0]->newInstance()->columns);
+    }
+
+    #[DataProvider("provideEntitiesWithoutIntegerIdentifier")]
+    public function testCreateRefusesAnEntityWithoutIntegerIdentifier(object $entity): void
+    {
+        $this->expectException(EntityFileException::class);
+
+        $this->createManager([])->create($entity, "scan.pdf");
+    }
+
+    public static function provideEntitiesWithoutIntegerIdentifier(): iterable
+    {
+        yield "not flushed yet" => [new class () { public function getId(): ?int { return null; } }];
+        yield "UUID" => [new class () { public function getId(): string { return "0b9d2f4e-3c7a-4c52-9f1e-6a8d3b7c1e20"; } }];
+        yield "no identifier" => [new \stdClass()];
+    }
+
+    public function testCreateAcceptsAnIdentifierGivenAsDigits(): void
+    {
+        $entity = new class () { public function getId(): string { return "42"; } };
+
+        self::assertSame(42, $this->createManager([])->create($entity, "scan.pdf")->getEntityId());
+    }
+
+    public function testDeleteRemovesTheRowBeforeTheContents(): void
+    {
+        $calls = [];
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method("remove")->willReturnCallback(function () use (&$calls): void {
+            $calls[] = "remove";
+        });
+        $em->method("flush")->willReturnCallback(function () use (&$calls): void {
+            $calls[] = "flush";
+        });
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->method("delete")->willReturnCallback(function () use (&$calls): void {
+            $calls[] = "storage";
+        });
+
+        $manager = $this->createManager([], [], $storage, $em);
+        $manager->delete($manager->create(new Report(1), "scan.pdf"));
+
+        self::assertSame(["remove", "flush", "storage"], $calls);
+    }
+
+    public function testDeleteKeepsTheContentsWhenTheDatabaseRefuses(): void
+    {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->method("flush")->willThrowException(new \RuntimeException("database is down"));
+        $storage = $this->createMock(FilesystemOperator::class);
+        $storage->expects(self::never())->method("delete");
+
+        $manager = $this->createManager([], [], $storage, $em);
+        $entityFile = $manager->create(new Report(1), "scan.pdf");
+
+        $this->expectException(\RuntimeException::class);
+
+        $manager->delete($entityFile);
     }
 
     public function testCreateKeepsTheOriginalNameOfTheFile(): void
@@ -323,6 +382,7 @@ class EntityFileManagerTest extends TestCase
         array $includedMimeTypes,
         array $excludedMimeTypes = [],
         ?FilesystemOperator $storage = null,
+        ?EntityManagerInterface $em = null,
     ): EntityFileManager
     {
         $parameters = new ParameterBag([
@@ -340,7 +400,7 @@ class EntityFileManagerTest extends TestCase
         return new EntityFileManager(
             $parameters,
             new ServiceLocator(["storage" => fn () => $storage]),
-            $this->createStub(EntityManagerInterface::class),
+            $em ?? $this->createStub(EntityManagerInterface::class),
             "test",
         );
     }
