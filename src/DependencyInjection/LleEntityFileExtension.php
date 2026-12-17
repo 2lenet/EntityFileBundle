@@ -51,14 +51,15 @@ class LleEntityFileExtension extends Extension implements PrependExtensionInterf
                     "adapter" => "local",
                     "options" => [
                         "directory" => $projectDir . "/data",
+                        // Octal: the owner reads and writes, its group reads, the others have no access
                         "permissions" => [
                             "file" => [
-                                "public" => 511,
-                                "private" => 511,
+                                "public" => 0640,
+                                "private" => 0640,
                             ],
                             "dir" => [
-                                "public" => 511,
-                                "private" => 511,
+                                "public" => 0750,
+                                "private" => 0750,
                             ]
                         ]
                     ],

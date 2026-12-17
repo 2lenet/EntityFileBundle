@@ -112,6 +112,7 @@ $manager->save($order, $data, $dir . "/" . $name)
 * For some reason, I want to save my files somewhere else than data
 
 Create your own storage adapter in `flysystem.yaml`, which is basically a copy of the default one with different directory option.
+Keep the permissions: files are readable by the account of the application and its group only, and are not accessible to any other account of the machine.
 ```yaml
 flysystem:
     storages:
@@ -121,12 +122,25 @@ flysystem:
                 directory: "%kernel.project_dir%/unicorns"
                 permissions:
                     file:
-                        public: 511
-                        private: 511
+                        public: 416 # 0640
+                        private: 416 # 0640
                     dir:
-                        public: 511
-                        private: 511
+                        public: 488 # 0750
+                        private: 488 # 0750
 ```
+
+> :warning: **Do not copy `511` from older versions of this README.** It is `0777` in octal: every file and directory would be readable, writable and
+> (for files) executable by every account of the machine. In YAML write the permissions in decimal (`416` is `0640`, `488` is `0750`):
+> a number with a leading zero is not read as octal by every version of Symfony YAML, and is not an integer for the configuration.
+
+#### Upgrade from 1.3: permissions of the existing files
+
+The default storage used to create files and directories with the permissions `0777`. Only the new ones get the new permissions: change the existing ones by hand,
+with the account of the application, then check that the other programs that read `data` (backup, antivirus, a cron under another account) still can:
+```bash
+chmod -R u=rwX,g=rX,o= data
+```
+The same goes for any storage copied from the old README (`511`), here and in your `flysystem.yaml`.
 
 ### Retrieve files
 
