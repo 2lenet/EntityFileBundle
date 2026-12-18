@@ -30,6 +30,7 @@ class EntityFileController extends AbstractController
 
     private const NAME_TOO_LONG_MESSAGE = "This file name is too long: %max% characters at most.";
     private const TOO_LARGE_MESSAGE = "This file is too large: %max% at most.";
+    private const UPLOAD_FAILED_MESSAGE = "This file could not be uploaded.";
     private const TOO_MANY_FILES_MESSAGE = "This entity cannot have more than %max% files.";
 
     public function __construct(
@@ -196,10 +197,9 @@ class EntityFileController extends AbstractController
 
         $this->denyAccessUnlessGranted($config["role_write"], $entity);
 
-        if ($form->isSubmitted() && $form->isValid()) {
-            /** @var UploadedFile $file */
-            $file = $form->getData();
+        $file = $form->isSubmitted() && $form->isValid() ? $form->getData() : null;
 
+        if ($file instanceof UploadedFile && $file->isValid()) {
             if (strlen($file->getClientOriginalName()) > $manager->getMaxNameLength()) {
                 return $this->getErrorResponse(
                     self::NAME_TOO_LONG_MESSAGE,
@@ -212,7 +212,7 @@ class EntityFileController extends AbstractController
             if ($maxSize !== null && (int)$file->getSize() > $maxSize) {
                 return $this->getErrorResponse(
                     self::TOO_LARGE_MESSAGE,
-                    ["%max%" => round($maxSize / 1048576, 1) . " MB"],
+                    ["%max%" => $this->formatSize($maxSize)],
                     Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
                 );
             }
@@ -265,7 +265,42 @@ class EntityFileController extends AbstractController
             ]);
         }
 
-        return new Response(null, 400);
+        return $this->getFailedUploadResponse($request);
+    }
+
+    /**
+     * No usable file reached the form. When PHP refused it (post_max_size, upload_max_filesize) it
+     * empties $_POST and $_FILES: say so, instead of an empty 400 that the user cannot understand.
+     */
+    private function getFailedUploadResponse(Request $request): JsonResponse
+    {
+        $maxFilesize = UploadedFile::getMaxFilesize();
+        $tooLarge = fn () => $this->getErrorResponse(
+            self::TOO_LARGE_MESSAGE,
+            ["%max%" => $this->formatSize((int)$maxFilesize)],
+            Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
+        );
+
+        foreach ($request->files->all() as $uploaded) {
+            if (
+                $uploaded instanceof UploadedFile
+                && in_array($uploaded->getError(), [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)
+            ) {
+                return $tooLarge();
+            }
+        }
+
+        // post_max_size exceeded: the request has a body, and nothing was parsed out of it
+        if ($request->files->count() === 0 && (int)$request->server->get("CONTENT_LENGTH") > $maxFilesize) {
+            return $tooLarge();
+        }
+
+        return $this->getErrorResponse(self::UPLOAD_FAILED_MESSAGE, [], Response::HTTP_BAD_REQUEST);
+    }
+
+    private function formatSize(int $bytes): string
+    {
+        return round($bytes / 1048576, 1) . " MB";
     }
 
     private function getRefusedTypeResponse(EntityFileManager $manager): JsonResponse

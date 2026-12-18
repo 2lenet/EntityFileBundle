@@ -45,7 +45,8 @@ onLoad(() => {
             ...(canWrite ? {} : {dictDefaultMessage: ""}),
             ignoreHiddenFiles: false,
             previewTemplate: previewTemplate,
-            maxFilesize: 2048,
+            // MiB: the smaller of "max_size" and of the limits of PHP, only a convenience, the server checks
+            maxFilesize: parseFloat(form.dataset.maxFilesize) || 2048,
             // only a convenience, the server checks the type
             acceptedFiles: form.dataset.acceptedFiles || null,
             thumbnail: function (file, dataUrl) {
@@ -94,6 +95,17 @@ onLoad(() => {
                 updateBadge();
                 fetch(file.deleteUrl, {
                     method: "DELETE",
+                }).then((response) => {
+                    if (!response.ok) {
+                        throw new Error("HTTP " + response.status);
+                    }
+                }).catch(() => {
+                    // Refused (role, entity gone...) or unreachable: the file still exists, show it again
+                    count++;
+                    updateBadge();
+                    dropzone.displayExistingFile(file, file.url, null, null, file.resizeThumbnail);
+                    dropzone.files.push(file);
+                    dropzone.emit("error", file, messages.dictResponseError);
                 });
             }
         });

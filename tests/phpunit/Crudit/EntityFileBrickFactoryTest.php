@@ -16,6 +16,7 @@ use Lle\EntityFileBundle\Tests\Fixtures\Report;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\SecurityBundle\Security;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
@@ -32,6 +33,8 @@ class EntityFileBrickFactoryTest extends TestCase
 
     /** @var array<string, int> role => id of the file the voter refuses it on */
     private array $refusedOnFiles = [];
+
+    private ?int $maxSize = null;
 
     private Report $report;
 
@@ -107,6 +110,29 @@ class EntityFileBrickFactoryTest extends TestCase
         yield "all" => [["ROLE_REPORT_READ", "ROLE_REPORT_WRITE", "ROLE_REPORT_DELETE"], true, true];
     }
 
+    public function testTheDropzoneAnnouncesTheSmallerOfMaxSizeAndThePhpLimit(): void
+    {
+        $this->granted = ["ROLE_REPORT_READ"];
+        $phpLimit = UploadedFile::getMaxFilesize();
+
+        $this->maxSize = 1048576;
+        self::assertSame(1.0, $this->buildData()["maxFilesize"]);
+
+        // a "max_size" above the limit of PHP would promise what PHP refuses
+        $this->maxSize = (int)$phpLimit * 10;
+        self::assertSame(floor($phpLimit / 1048576 * 100) / 100, $this->buildData()["maxFilesize"]);
+    }
+
+    public function testTheDropzoneAnnouncesNothingWhenNothingLimitsTheSize(): void
+    {
+        if (UploadedFile::getMaxFilesize() < PHP_INT_MAX) {
+            self::markTestSkipped("PHP limits the size of an upload.");
+        }
+        $this->granted = ["ROLE_REPORT_READ"];
+
+        self::assertNull($this->buildData()["maxFilesize"]);
+    }
+
     public function testTheBrickSupportsItsOwnConfiguration(): void
     {
         self::assertTrue($this->createFactory()->support(EntityFileBrickConfig::new(self::CONFIG)));
@@ -180,6 +206,7 @@ class EntityFileBrickFactoryTest extends TestCase
         ]);
         $manager->method("get")->willReturn($this->files);
         $manager->method("getAllowedExtensions")->willReturn([]);
+        $manager->method("getMaxSize")->willReturn($this->maxSize);
 
         return $manager;
     }

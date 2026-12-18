@@ -11,6 +11,7 @@
                 class="dropzone lle-entity-dropzone"
                 data-files="{{ view.data.files | json_encode }}"
                 data-accepted-files="{{ view.data.acceptedFiles }}"
+                {% if view.data.maxFilesize is not null %}data-max-filesize="{{ view.data.maxFilesize }}"{% endif %}
                 data-locale="{{ app.request.locale }}"
                 data-can-write="{{ view.data.canWrite ? '1' : '0' }}"
                 data-can-delete="{{ view.data.canDelete ? '1' : '0' }}"

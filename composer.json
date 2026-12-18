@@ -44,6 +44,9 @@
     "suggest": {
         "2lenet/crudit-bundle": "To display the files in a brick of Crudit (Lle\\EntityFileBundle\\Crudit\\Brick)"
     },
+    "conflict": {
+        "2lenet/crudit-bundle": "<1.24.2"
+    },
     "require-dev": {
         "phpstan/phpstan": "^2.0",
         "phpstan/phpstan-doctrine": "^2.0",
@@ -53,7 +56,7 @@
         "squizlabs/php_codesniffer": "^3.6",
         "slevomat/coding-standard": "^7.1",
         "phpunit/phpunit": "^10.5",
-        "2lenet/crudit-bundle": "^1.24"
+        "2lenet/crudit-bundle": "^1.24.2"
     },
     "config": {
         "allow-plugins": {

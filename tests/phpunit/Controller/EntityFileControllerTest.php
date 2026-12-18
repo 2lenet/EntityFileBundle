@@ -314,6 +314,69 @@ class EntityFileControllerTest extends TestCase
         self::assertSame([], $this->storedPaths());
     }
 
+    // L8: a refused upload says why, in the JSON that Dropzone displays
+
+    public function testAddFileExplainsThatPostMaxSizeWasExceeded(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        // PHP drops the whole body: no file, no field, but a Content-Length
+        $request = Request::create("/", "POST", [], [], [], ["CONTENT_LENGTH" => PHP_INT_MAX]);
+
+        $response = $this->controller->addFile(self::CONFIG, self::REPORT_ID, $request);
+
+        self::assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $response->getStatusCode());
+        self::assertStringContainsString("too large", $this->errorOf($response));
+        self::assertSame([], $this->storedPaths());
+    }
+
+    #[DataProvider("provideSizeErrors")]
+    public function testAddFileExplainsThatUploadMaxFilesizeWasExceeded(int $error): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $file = new UploadedFile("/nowhere/scan.txt", "scan.txt", "text/plain", $error, true);
+
+        $response = $this->controller->addFile(
+            self::CONFIG,
+            self::REPORT_ID,
+            Request::create("/", "POST", [], [], ["file" => $file]),
+        );
+
+        self::assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $response->getStatusCode());
+        self::assertStringContainsString("too large", $this->errorOf($response));
+    }
+
+    public static function provideSizeErrors(): iterable
+    {
+        yield "upload_max_filesize" => [UPLOAD_ERR_INI_SIZE];
+        yield "MAX_FILE_SIZE of the form" => [UPLOAD_ERR_FORM_SIZE];
+    }
+
+    public function testAddFileReportsAnotherUploadErrorAsABadRequest(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+        $file = new UploadedFile("/nowhere/scan.txt", "scan.txt", "text/plain", UPLOAD_ERR_PARTIAL, true);
+
+        $response = $this->controller->addFile(
+            self::CONFIG,
+            self::REPORT_ID,
+            Request::create("/", "POST", [], [], ["file" => $file]),
+        );
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode());
+        self::assertSame("This file could not be uploaded.", $this->errorOf($response));
+        self::assertSame([], $this->storedPaths());
+    }
+
+    public function testAddFileWithoutAFileIsABadRequestWithAMessage(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_WRITE"];
+
+        $response = $this->controller->addFile(self::CONFIG, self::REPORT_ID, Request::create("/", "POST"));
+
+        self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode());
+        self::assertSame("This file could not be uploaded.", $this->errorOf($response));
+    }
+
     // Headers of the downloaded file: what keeps an uploaded HTML or SVG from running on this domain
 
     public function testReadSendsTheHeadersOfAnInlineFile(): void
@@ -394,6 +457,14 @@ class EntityFileControllerTest extends TestCase
 
         self::assertSame(Response::HTTP_OK, $response->getStatusCode());
         self::assertSame([], $this->storedPaths());
+    }
+
+    private function errorOf(Response $response): string
+    {
+        $data = json_decode((string)$response->getContent(), true);
+        self::assertIsArray($data);
+
+        return (string)($data["error"] ?? "");
     }
 
     private function callAction(string $action): Response
