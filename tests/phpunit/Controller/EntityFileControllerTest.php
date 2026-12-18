@@ -97,7 +97,7 @@ class EntityFileControllerTest extends TestCase
     {
         $parameters = new ParameterBag([
             "lle.entity_file.configurations" => [
-                self::CONFIG => [
+                self::CONFIG => $options + [
                     "storage_adapter" => "storage",
                     "class" => Report::class,
                     "entity_file_class" => EntityFile::class,
@@ -107,7 +107,7 @@ class EntityFileControllerTest extends TestCase
                     "disposition" => "inline",
                     "included_mime_types" => [],
                     "excluded_mime_types" => [],
-                ] + $options,
+                ],
             ],
         ]);
         $loader = new EntityFileLoader(
@@ -311,6 +311,88 @@ class EntityFileControllerTest extends TestCase
         $response = $this->callAddFile("scan.txt", $controller);
 
         self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
+        self::assertSame([], $this->storedPaths());
+    }
+
+    // Headers of the downloaded file: what keeps an uploaded HTML or SVG from running on this domain
+
+    public function testReadSendsTheHeadersOfAnInlineFile(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+
+        $headers = $this->callAction("read")->headers;
+
+        self::assertSame("text/plain", $headers->get("Content-Type"));
+        self::assertSame("8", $headers->get("Content-Length"));
+        self::assertSame("nosniff", $headers->get("X-Content-Type-Options"));
+        self::assertSame("sandbox", $headers->get("Content-Security-Policy"));
+        self::assertSame('inline; filename=scan.txt', $headers->get("Content-Disposition"));
+    }
+
+    public function testReadOfAPdfIsNotSandboxed(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $this->entityFile->setMimeType("application/pdf");
+
+        $headers = $this->callAction("read")->headers;
+
+        // Browsers refuse to display a PDF in a sandbox
+        self::assertFalse($headers->has("Content-Security-Policy"));
+        self::assertSame("nosniff", $headers->get("X-Content-Type-Options"));
+    }
+
+    public function testReadOfAFileOfAConfigurationWithAttachmentIsADownload(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $controller = $this->createController(["disposition" => "attachment"]);
+
+        $response = $controller->read(self::CONFIG, self::FILE_ID);
+
+        self::assertStringStartsWith("attachment;", (string)$response->headers->get("Content-Disposition"));
+    }
+
+    public function testReadOfAFileWhoseTypeIsNowRefusedIsOnlyOfferedAsADownload(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $controller = $this->createController(["excluded_mime_types" => ["text/plain"]]);
+
+        $headers = $controller->read(self::CONFIG, self::FILE_ID)->headers;
+
+        self::assertSame("application/octet-stream", $headers->get("Content-Type"));
+        self::assertStringStartsWith("attachment;", (string)$headers->get("Content-Disposition"));
+        self::assertSame("nosniff", $headers->get("X-Content-Type-Options"));
+    }
+
+    public function testReadKeepsTheOriginalNameOfTheFileInTheDisposition(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $this->entityFile->setName("Rapport été.txt");
+
+        $disposition = (string)$this->callAction("read")->headers->get("Content-Disposition");
+
+        // ASCII fallback, then the name as sent by the client in UTF-8
+        self::assertStringContainsString('filename=Rapport-ete.txt', $disposition);
+        self::assertStringContainsString("filename*=utf-8''Rapport%20%C3%A9t%C3%A9.txt", $disposition);
+    }
+
+    public function testReadOfAnotherConfigurationFileIsNotFound(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_READ"];
+        $this->entityFile->setConfigName("another");
+
+        $this->expectException(NotFoundHttpException::class);
+
+        $this->callAction("read");
+    }
+
+    public function testDeleteRemovesTheRowAndTheStoredFile(): void
+    {
+        $this->rolesGrantedOnReport = ["ROLE_REPORT_DELETE"];
+        $this->em->expects(self::once())->method("remove")->with($this->entityFile);
+
+        $response = $this->callAction("delete");
+
+        self::assertSame(Response::HTTP_OK, $response->getStatusCode());
         self::assertSame([], $this->storedPaths());
     }
 

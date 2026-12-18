@@ -3,7 +3,9 @@
 namespace Lle\EntityFileBundle\Tests\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
+use League\Flysystem\Filesystem;
 use League\Flysystem\FilesystemOperator;
+use League\Flysystem\Local\LocalFilesystemAdapter;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFile;
 use Lle\EntityFileBundle\Exception\EntityFileException;
@@ -224,6 +226,72 @@ class EntityFileManagerTest extends TestCase
         $this->createManager([], [], $storage)->save(new Report(1), $file, "scan.txt");
     }
 
+    // write(), move(): the three kinds of data and the stored type and size
+
+    public function testWriteStoresAStringAndRecordsItsTypeAndSize(): void
+    {
+        [$storage, $directory] = $this->createLocalStorage();
+        $manager = $this->createManager([], [], $storage);
+        $entityFile = $manager->create(new Report(1), "notes.txt");
+
+        $manager->write($entityFile, "hello");
+
+        self::assertSame("hello", $storage->read("test/" . $entityFile->getPath()));
+        self::assertSame("text/plain", $entityFile->getMimeType());
+        self::assertSame(5, (int)$entityFile->getSize());
+        $storage->deleteDirectory("test");
+        rmdir($directory);
+    }
+
+    public function testWriteStoresAResource(): void
+    {
+        [$storage, $directory] = $this->createLocalStorage();
+        $manager = $this->createManager([], [], $storage);
+        $entityFile = $manager->create(new Report(1), "notes.txt");
+        $stream = fopen("php://memory", "w+b");
+        self::assertIsResource($stream);
+        fwrite($stream, "from a stream");
+        rewind($stream);
+
+        $manager->write($entityFile, $stream);
+
+        self::assertSame("from a stream", $storage->read("test/" . $entityFile->getPath()));
+        self::assertSame(13, (int)$entityFile->getSize());
+        $storage->deleteDirectory("test");
+        rmdir($directory);
+    }
+
+    public function testWriteStoresAFileAndKeepsTheTypeOfItsContents(): void
+    {
+        [$storage, $directory] = $this->createLocalStorage();
+        $manager = $this->createManager([], [], $storage);
+        $entityFile = $manager->create(new Report(1), "logo.bin");
+
+        $manager->write($entityFile, $this->createUploadedFile((string)base64_decode(self::PNG), "logo.bin"));
+
+        self::assertSame("image/png", $entityFile->getMimeType());
+        self::assertSame(strlen((string)base64_decode(self::PNG)), (int)$entityFile->getSize());
+        $storage->deleteDirectory("test");
+        rmdir($directory);
+    }
+
+    public function testMoveRenamesTheStoredFileAndUpdatesThePath(): void
+    {
+        [$storage, $directory] = $this->createLocalStorage();
+        $manager = $this->createManager([], [], $storage);
+        $entityFile = $manager->create(new Report(1), "notes.txt");
+        $manager->write($entityFile, "hello");
+        $oldPath = "test/" . $entityFile->getPath();
+
+        $manager->move($entityFile, "archive/renamed.txt");
+
+        self::assertSame("archive/renamed.txt", $entityFile->getPath());
+        self::assertFalse($storage->fileExists($oldPath));
+        self::assertSame("hello", $storage->read("test/archive/renamed.txt"));
+        $storage->deleteDirectory("test");
+        rmdir($directory);
+    }
+
     public function testDiscardRemovesTheStoredFileAndNeverThrows(): void
     {
         $storage = $this->createMock(FilesystemOperator::class);
@@ -403,6 +471,16 @@ class EntityFileManagerTest extends TestCase
             $em ?? $this->createStub(EntityManagerInterface::class),
             "test",
         );
+    }
+
+    /**
+     * @return array{0: FilesystemOperator, 1: string} a storage on a temporary directory, and this directory
+     */
+    private function createLocalStorage(): array
+    {
+        $directory = sys_get_temp_dir() . "/entity_file_manager_" . bin2hex(random_bytes(6));
+
+        return [new Filesystem(new LocalFilesystemAdapter($directory)), $directory];
     }
 
     private function createUploadedFile(string $contents, string $name): UploadedFile
