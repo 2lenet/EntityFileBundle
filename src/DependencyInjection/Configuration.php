@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lle\EntityFileBundle\DependencyInjection;
 
 use Lle\EntityFileBundle\Entity\EntityFile;
+use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
@@ -102,9 +103,43 @@ class Configuration implements ConfigurationInterface
         "asp",
         "aspx",
         "jsp",
-        // Windows scripts
+        // Windows executables and scripts
+        "exe",
+        "com",
+        "scr",
+        "dll",
+        "msi",
+        "bat",
         "cmd",
         "wsf",
+        "wsh",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "ps1",
+        "psm1",
+        "psd1",
+        "hta",
+        "lnk",
+        "reg",
+        // Unix scripts
+        "sh",
+        // Java
+        "jar",
+        "war",
+        "ear",
+        // Office documents with macros
+        "docm",
+        "dotm",
+        "xlsm",
+        "xltm",
+        "xlam",
+        "pptm",
+        "potm",
+        "ppam",
+        "ppsm",
+        "sldm",
         // Apache configuration
         "htaccess",
     ];
@@ -144,6 +179,27 @@ class Configuration implements ConfigurationInterface
                             ->ifTrue(fn (array $configuration) => $configuration["included_mime_types"] !== [])
                             ->then(fn (array $configuration) => ["excluded_mime_types" => []] + $configuration)
                         ->end()
+                        // A wrong class is a failure at the first request, here it is one at cache:clear
+                        ->validate()
+                            ->always(function (array $configuration) {
+                                $class = $configuration["class"];
+                                // an interface is fine, Doctrine resolves it (resolve_target_entities)
+                                if (!class_exists($class) && !interface_exists($class)) {
+                                    throw new InvalidConfigurationException(sprintf("The class \"%s\" of a configuration does not exist.", $class));
+                                }
+
+                                $entityFileClass = $configuration["entity_file_class"];
+                                if (!class_exists($entityFileClass) || !is_a($entityFileClass, EntityFileInterface::class, true)) {
+                                    throw new InvalidConfigurationException(sprintf(
+                                        "\"entity_file_class\" must be a class implementing \"%s\", \"%s\" given.",
+                                        EntityFileInterface::class,
+                                        $entityFileClass,
+                                    ));
+                                }
+
+                                return $configuration;
+                            })
+                        ->end()
                         ->children()
                             ->scalarNode("class")->isRequired()->end()
                             ->scalarNode("storage_adapter")->defaultValue(self::DEFAULT_STORAGE_ADAPTER)->end()
@@ -151,7 +207,18 @@ class Configuration implements ConfigurationInterface
                             ->scalarNode("role")->defaultValue(self::DEFAULT_ROLE)->end()
                             ->scalarNode("role_write")->defaultValue(self::DEFAULT_ROLE)->end()
                             ->scalarNode("role_delete")->defaultValue(self::DEFAULT_ROLE)->end()
-                            ->scalarNode("disposition")->defaultValue(HeaderUtils::DISPOSITION_INLINE)->end()
+                            // "inline": shown in the browser, "attachment": downloaded
+                            ->enumNode("disposition")
+                                ->values([HeaderUtils::DISPOSITION_INLINE, HeaderUtils::DISPOSITION_ATTACHMENT])
+                                ->defaultValue(HeaderUtils::DISPOSITION_INLINE)
+                            ->end()
+                            // Removing the entity (ORM) removes its files, rows and stored contents
+                            ->booleanNode("delete_with_entity")->defaultTrue()->end()
+                            // In bytes, checked by the server on every upload. null: no limit of its own, only
+                            // upload_max_filesize and post_max_size of PHP apply.
+                            ->integerNode("max_size")->min(1)->defaultNull()->end()
+                            // Per entity and per configuration. null: no limit.
+                            ->integerNode("max_files")->min(1)->defaultNull()->end()
                             // Only these types are accepted, empty: no inclusion list.
                             // An unknown type has no extension, so every file would be refused.
                             ->append($this->createMimeTypesNode("included_mime_types", [], true))

@@ -1,0 +1,34 @@
+name: Assets
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    schedule:
+        # npm advisories are published after the merge: the audit also runs without any change
+        -   cron: '23 5 * * 1'
+
+permissions:
+    contents: read
+
+jobs:
+    assets:
+        name: "Compiled assets are the ones of the sources"
+
+        runs-on: ubuntu-latest
+
+        steps:
+            -   uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+                with:
+                    persist-credentials: false
+
+            # The compiled files are versioned: they must come from assets/ and package-lock.json, nothing else
+            -   name: "Build the assets"
+                run: docker run --rm -v "$PWD:/app" -w /app node:22 sh -c "npm ci --no-audit --no-fund && npm run build"
+
+            -   name: "The compiled files are up to date"
+                run: git diff --exit-code -- src/Resources/public
+
+            -   name: "Audit the dependencies of the bundle"
+                run: docker run --rm -v "$PWD:/app" -w /app node:22 npm audit --omit=dev

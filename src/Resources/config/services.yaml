@@ -14,5 +14,11 @@ services:
             - '@parameter_bag'
             - !tagged_locator { tag: 'flysystem.storage' }
             - '@doctrine.orm.entity_manager'
-            - '@router.default'
-            - '@security.helper'
+
+    Lle\EntityFileBundle\EventListener\DeleteFilesWithEntityListener:
+        arguments:
+            - '@parameter_bag'
+            - !tagged_locator { tag: 'flysystem.storage' }
+        tags:
+            - { name: doctrine.event_listener, event: preRemove }
+            - { name: doctrine.event_listener, event: postFlush }

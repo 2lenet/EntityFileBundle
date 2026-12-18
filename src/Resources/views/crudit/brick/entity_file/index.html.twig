@@ -1,11 +1,5 @@
 <script src="{{ asset('bundles/lleentityfile/entityfile/app.js') }}"></script>
 <link rel="stylesheet" href="{{ asset('bundles/lleentityfile/entityfile/css.css') }}"/>
-<script>
-    window.addEventListener('load', function () {
-        var badge = document.getElementById("{{ tab.id }}-badge");
-        badge.textContent ="{{ view.data.files|length }}";
-    });
-</script>
 <div class="card shadow mb-4">
     <div class="card-body">
         <form
@@ -17,7 +11,11 @@
                 class="dropzone lle-entity-dropzone"
                 data-files="{{ view.data.files | json_encode }}"
                 data-accepted-files="{{ view.data.acceptedFiles }}"
-                data-locale={{ app.request.locale }}
+                {% if view.data.maxFilesize is not null %}data-max-filesize="{{ view.data.maxFilesize }}"{% endif %}
+                data-locale="{{ app.request.locale }}"
+                data-can-write="{{ view.data.canWrite ? '1' : '0' }}"
+                data-can-delete="{{ view.data.canDelete ? '1' : '0' }}"
+                {% if tab is defined %}data-badge-id="{{ tab.id ~ '-badge' }}"{% endif %}
         ></form>
     </div>
 </div>

@@ -13,8 +13,23 @@ let onLoad = (callback) => {
 
 onLoad(() => {
     document.querySelectorAll(".lle-entity-dropzone").forEach((form) => {
+        // The script is loaded once per brick of the page: a form is attached only once
+        if (form.dropzone) {
+            return;
+        }
 
-        let locale = form.dataset.locale.substring(0, 2);
+        let canWrite = form.dataset.canWrite !== "0";
+        let canDelete = form.dataset.canDelete !== "0";
+        let badge = form.dataset.badgeId ? document.getElementById(form.dataset.badgeId) : null;
+        let existingFiles = JSON.parse(form.dataset.files || "[]");
+        let count = existingFiles.length;
+        let updateBadge = () => {
+            if (badge) {
+                badge.textContent = String(count);
+            }
+        };
+
+        let locale = (form.dataset.locale || "en").substring(0, 2);
         let messages;
         switch (locale) {
             case "fr":
@@ -26,9 +41,12 @@ onLoad(() => {
 
         let options = {
             ...messages,
+            // only a convenience, the server checks the role
+            ...(canWrite ? {} : {dictDefaultMessage: ""}),
             ignoreHiddenFiles: false,
             previewTemplate: previewTemplate,
-            maxFilesize: 2048,
+            // MiB: the smaller of "max_size" and of the limits of PHP, only a convenience, the server checks
+            maxFilesize: parseFloat(form.dataset.maxFilesize) || 2048,
             // only a convenience, the server checks the type
             acceptedFiles: form.dataset.acceptedFiles || null,
             thumbnail: function (file, dataUrl) {
@@ -57,11 +75,37 @@ onLoad(() => {
 
         let dropzone = new Dropzone(form, options);
 
+        // no sending without the role to write: neither drop nor click
+        if (!canWrite) {
+            dropzone.disable();
+        }
+
+        dropzone.on("addedfile", file => {
+            if (!canDelete) {
+                for (let node of file.previewElement.querySelectorAll("[data-dz-remove]")) {
+                    node.remove();
+                }
+            }
+        });
+
         // handle file deletion
         dropzone.on("removedfile", file => {
             if (file.deleteUrl) {
+                count--;
+                updateBadge();
                 fetch(file.deleteUrl, {
                     method: "DELETE",
+                }).then((response) => {
+                    if (!response.ok) {
+                        throw new Error("HTTP " + response.status);
+                    }
+                }).catch(() => {
+                    // Refused (role, entity gone...) or unreachable: the file still exists, show it again
+                    count++;
+                    updateBadge();
+                    dropzone.displayExistingFile(file, file.url, null, null, file.resizeThumbnail);
+                    dropzone.files.push(file);
+                    dropzone.emit("error", file, messages.dictResponseError);
                 });
             }
         });
@@ -70,14 +114,17 @@ onLoad(() => {
         dropzone.on("success", (file, responseData) => {
             file.url = responseData.url;
             file.deleteUrl = responseData.deleteUrl;
+            count++;
+            updateBadge();
 
             for (let node of file.previewElement.querySelectorAll("[data-dz-download]")) {
-                node.href = responseData.deleteUrl;
+                // the download route, not the one of the deletion (a DELETE route only: 405)
+                node.href = responseData.url;
                 node.download = file.name;
             }
         });
 
-        let existingFiles = JSON.parse(form.dataset.files);
+        updateBadge();
 
         // https://github.com/dropzone/dropzone/discussions/1909
         for (let file of existingFiles) {

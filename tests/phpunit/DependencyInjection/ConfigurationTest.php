@@ -3,6 +3,8 @@
 namespace Lle\EntityFileBundle\Tests\DependencyInjection;
 
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
+use Lle\EntityFileBundle\Entity\EntityFileInterface;
+use Lle\EntityFileBundle\Tests\Fixtures\Report;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
@@ -17,6 +19,38 @@ class ConfigurationTest extends TestCase
 
         $config = $this->process(["excluded_mime_types" => [" Text/X-PHP "]]);
         self::assertSame(["text/x-php"], $config["excluded_mime_types"]);
+    }
+
+    public function testSizeAndNumberOfFilesAreNotLimitedByDefault(): void
+    {
+        $config = $this->process([]);
+
+        self::assertNull($config["max_size"]);
+        self::assertNull($config["max_files"]);
+    }
+
+    public function testSizeAndNumberOfFilesCanBeLimited(): void
+    {
+        $config = $this->process(["max_size" => 5242880, "max_files" => 3]);
+
+        self::assertSame(5242880, $config["max_size"]);
+        self::assertSame(3, $config["max_files"]);
+    }
+
+    #[DataProvider("provideInvalidLimits")]
+    public function testLimitsMustBePositiveIntegers(string $option, mixed $value): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process([$option => $value]);
+    }
+
+    public static function provideInvalidLimits(): iterable
+    {
+        yield "max_size 0" => ["max_size", 0];
+        yield "max_size negative" => ["max_size", -1];
+        yield "max_size text" => ["max_size", "5M"];
+        yield "max_files 0" => ["max_files", 0];
     }
 
     public function testExecutableTypesAreExcludedByDefault(): void
@@ -98,6 +132,53 @@ class ConfigurationTest extends TestCase
         self::assertSame("ROLE_USER", $config["role_delete"]);
     }
 
+    public function testDispositionIsInlineByDefaultAndCanBeAttachment(): void
+    {
+        self::assertSame("inline", $this->process([])["disposition"]);
+        self::assertSame("attachment", $this->process(["disposition" => "attachment"])["disposition"]);
+    }
+
+    public function testUnknownDispositionIsRefusedWhenTheConfigurationIsLoaded(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(["disposition" => "download"]);
+    }
+
+    public function testFilesAreDeletedWithTheirEntityByDefault(): void
+    {
+        self::assertTrue($this->process([])["delete_with_entity"]);
+        self::assertFalse($this->process(["delete_with_entity" => false])["delete_with_entity"]);
+    }
+
+    public function testUnknownClassIsRefusedWhenTheConfigurationIsLoaded(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage("App\\Entity\\Missing");
+
+        $this->process(["class" => "App\\Entity\\Missing"]);
+    }
+
+    public function testInterfaceIsAcceptedAsClass(): void
+    {
+        // resolved by Doctrine (resolve_target_entities), as Hermes does for its templates
+        self::assertSame(EntityFileInterface::class, $this->process(["class" => EntityFileInterface::class])["class"]);
+    }
+
+    #[DataProvider("provideInvalidEntityFileClasses")]
+    public function testEntityFileClassMustImplementTheInterface(string $class): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+
+        $this->process(["entity_file_class" => $class]);
+    }
+
+    public static function provideInvalidEntityFileClasses(): iterable
+    {
+        yield "missing class" => ["App\\Entity\\MissingFile"];
+        yield "class without the interface" => [Report::class];
+    }
+
     public function testRolesAreIndependent(): void
     {
         $config = $this->process(["role_write" => "ROLE_EDITOR", "role_delete" => "ROLE_ADMIN"]);
@@ -115,7 +196,7 @@ class ConfigurationTest extends TestCase
     {
         $config = (new Processor())->processConfiguration(new Configuration(), [[
             "configurations" => [
-                "test" => ["class" => "App\\Entity\\Test"] + $options,
+                "test" => $options + ["class" => Report::class],
             ],
         ]]);
 
