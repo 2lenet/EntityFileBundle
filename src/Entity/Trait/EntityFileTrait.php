@@ -10,22 +10,22 @@ trait EntityFileTrait
     private ?int $entityId = null;
 
     #[ORM\Column(type: "string", length: 255)]
-    private ?string $configName;
+    private ?string $configName = null;
 
     #[ORM\Column(type: "string", length: 255, nullable: true)]
-    private ?string $name;
+    private ?string $name = null;
 
     #[ORM\Column(type: "text", nullable: true)]
-    private ?string $description;
+    private ?string $description = null;
 
     #[ORM\Column(type: "string", length: 255)]
-    private ?string $path;
+    private ?string $path = null;
 
     #[ORM\Column(type: "string", length: 255)]
-    private ?string $mimeType;
+    private ?string $mimeType = null;
 
     #[ORM\Column(type: "float")]
-    private ?float $size;
+    private ?float $size = null;
 
     public function __toString(): string
     {

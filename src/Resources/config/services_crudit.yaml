@@ -1,0 +1,9 @@
+# The brick of Crudit: loaded by LleEntityFileExtension only when crudit-bundle is installed.
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+        public: false
+
+    Lle\EntityFileBundle\Crudit\Brick\EntityFileBrickFactory:
+        tags: ['crudit.brick']

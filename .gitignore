@@ -1,4 +1,6 @@
 /vendor/
+/composer.lock
 /.phpcs-cache
+/.idea
 /node_modules
 /.phpunit.cache

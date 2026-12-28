@@ -7,6 +7,8 @@ use League\Flysystem\FilesystemOperator;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Lle\EntityFileBundle\Exception\EntityFileException;
+use Lle\EntityFileBundle\Exception\FileTypeNotAllowedException;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\HttpFoundation\File\File;
@@ -24,6 +26,15 @@ class EntityFileManager
         "inode/x-empty",
     ];
 
+    /** C0 and C1 controls, DEL, and the characters that change the direction of the text (RLO...) */
+    private const FORBIDDEN_NAME_CHARACTERS = '/[\x00-\x1F\x7F\x{80}-\x{9F}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
+
+    /** Size of the "path" column of the EntityFile, and of a file name on most file systems */
+    public const MAX_PATH_LENGTH = 255;
+
+    /** Length of the random prefix and of the underscore, see generatePathPrefix() */
+    private const PATH_PREFIX_LENGTH = 33;
+
     private FilesystemOperator $storage;
 
     /** @var array<string, mixed> */
@@ -34,6 +45,7 @@ class EntityFileManager
         ServiceLocator                 $storageLocator,
         private EntityManagerInterface $em,
         private string                 $configName,
+        private ?LoggerInterface       $logger = null,
     )
     {
         /** @var array<string, array<string, mixed|class-string>> $configurations */
@@ -112,12 +124,23 @@ class EntityFileManager
      * Create and write an EntityFile
      *
      * @param object $entity entity to link to the file
-     * @param resource|File|string $data file contents
+     * @param resource|File|string $data file contents, an UploadedFile is checked by isAllowed()
      * @param string $name name of the file
      * @return EntityFileInterface the new EntityFile
+     * @throws FileTypeNotAllowedException if an UploadedFile is refused by the type options
      */
     public function save(object $entity, $data, string $name): EntityFileInterface
     {
+        // What a client sends is checked here too, not only by the upload route: an import or a command
+        // that passes it on does not bypass the type check
+        if ($data instanceof UploadedFile && !$this->isAllowed($data)) {
+            throw new FileTypeNotAllowedException(sprintf(
+                "The type of the file \"%s\" is not accepted by the configuration \"%s\".",
+                $data->getClientOriginalName(),
+                $this->configName,
+            ));
+        }
+
         $entityFile = $this->create($entity, $name);
         $this->write($entityFile, $data);
 
@@ -132,8 +155,9 @@ class EntityFileManager
      */
     public function delete(EntityFileInterface $entityFile): void
     {
-        $this->storage->delete($this->configName . "/" . $entityFile->getPath());
-
+        // The row first: if the database refuses, the file is still there for the row that stays.
+        // The other way round, a row would point to a file that no longer exists.
+        // The stored contents go with the flush: DeleteFilesWithEntityListener removes them once it went through.
         $this->em->remove($entityFile);
         $this->em->flush();
     }
@@ -164,16 +188,34 @@ class EntityFileManager
      */
     public function create(object $entity, string $name): EntityFileInterface
     {
+        $entityId = method_exists($entity, 'getId') ? $entity->getId() : null;
+
+        // entityId is an integer column: no UUID or text identifier, and the entity must be flushed first
+        if (!is_int($entityId) && !(is_string($entityId) && ctype_digit($entityId))) {
+            throw new EntityFileException(sprintf(
+                "The entity \"%s\" has no integer identifier (persist and flush it before attaching a file).",
+                $entity::class,
+            ));
+        }
+
         /** @var EntityFileInterface $entityFile */
         $entityFile = new $this->config["entity_file_class"]();
 
         $entityFile
-            ->setEntityId(method_exists($entity, 'getId') ? $entity->getId() : null)
+            ->setEntityId((int)$entityId)
             ->setConfigName($this->configName)
             ->setName($name)
-            ->setPath(time() . "_" . $name);
+            ->setPath(self::generatePathPrefix() . "_" . $name);
 
         return $entityFile;
+    }
+
+    /**
+     * Random, so that two files of the same name never share a path, whatever the entity and the time.
+     */
+    private static function generatePathPrefix(): string
+    {
+        return bin2hex(random_bytes(16));
     }
 
     /**
@@ -192,7 +234,17 @@ class EntityFileManager
                 $this->storage->writeStream($path, $data);
                 break;
             case $data instanceof File:
-                $this->storage->write($path, $data->getContent());
+                // A stream, not getContent(): the whole file would be loaded in the memory of PHP
+                $stream = fopen($data->getPathname(), "rb");
+                if ($stream === false) {
+                    throw new EntityFileException(sprintf("Cannot read the file \"%s\".", $data->getPathname()));
+                }
+
+                try {
+                    $this->storage->writeStream($path, $stream);
+                } finally {
+                    fclose($stream);
+                }
                 break;
             case is_string($data):
             default:
@@ -206,6 +258,61 @@ class EntityFileManager
 
         $entityFile->setMimeType($mimeType);
         $entityFile->setSize($size);
+    }
+
+    /**
+     * Remove the stored contents of an EntityFile that has no row in the database (the flush failed, or the row is gone).
+     * Never throws, a failure is logged as a warning: it runs while another error is being handled.
+     */
+    public function discard(EntityFileInterface $entityFile): void
+    {
+        try {
+            $this->storage->delete($this->configName . "/" . $entityFile->getPath());
+        } catch (\Throwable $exception) {
+            // Nothing more can be done, and the original error matters more: but the content stays orphaned
+            $this->logger?->warning("The stored file of an EntityFile could not be removed.", [
+                "configName" => $this->configName,
+                "path" => $entityFile->getPath(),
+                "exception" => $exception,
+            ]);
+        }
+    }
+
+    /**
+     * @return int the longest name that gives a path that fits in the "path" column, with its random prefix
+     */
+    public function getMaxNameLength(): int
+    {
+        return self::MAX_PATH_LENGTH - self::PATH_PREFIX_LENGTH;
+    }
+
+    /**
+     * @return int|null the "max_size" option, in bytes
+     */
+    public function getMaxSize(): ?int
+    {
+        /** @var int|null */
+        return $this->config["max_size"] ?? null;
+    }
+
+    /**
+     * @return bool true if the "max_files" option is set and this entity already has that many files
+     */
+    public function hasReachedMaxFiles(object $entity): bool
+    {
+        $maxFiles = $this->config["max_files"] ?? null;
+
+        if ($maxFiles === null) {
+            return false;
+        }
+
+        /** @var class-string $entityClass */
+        $entityClass = $this->config["entity_file_class"];
+
+        return $this->em->getRepository($entityClass)->count([
+            "configName" => $this->configName,
+            "entityId" => method_exists($entity, "getId") ? $entity->getId() : null,
+        ]) >= (int)$maxFiles;
     }
 
     /**
@@ -224,6 +331,15 @@ class EntityFileManager
      */
     public function isAllowed(File $file): bool
     {
+        // Control and bidirectional characters hide the real extension of a name once displayed
+        // (an invalid UTF-8 name makes preg_match() return false: refused too)
+        if (
+            $file instanceof UploadedFile
+            && preg_match(self::FORBIDDEN_NAME_CHARACTERS, $file->getClientOriginalName()) !== 0
+        ) {
+            return false;
+        }
+
         if ($this->getIncludedMimeTypes() === [] && $this->getExcludedMimeTypes() === []) {
             return true;
         }
@@ -326,14 +442,25 @@ class EntityFileManager
         return $this->config["excluded_mime_types"] ?? [];
     }
 
+    /**
+     * Trailing dots and spaces are dropped first: Windows ignores them, so "shell.php." is "shell.php" there,
+     * and pathinfo() finds no extension, or "php ", in these names.
+     */
     private function getExtension(File $file): string
     {
-        return strtolower($file instanceof UploadedFile ? $file->getClientOriginalExtension() : $file->getExtension());
+        $name = $file instanceof UploadedFile ? $file->getClientOriginalName() : $file->getFilename();
+
+        return strtolower(pathinfo(rtrim($name, ". \t\n\r\0\x0B"), PATHINFO_EXTENSION));
     }
 
     protected function getStorage(string $configName): FilesystemOperator
     {
         return $this->storage;
+    }
+
+    public function getConfigName(): string
+    {
+        return $this->configName;
     }
 
     /** @return array<string, mixed> */

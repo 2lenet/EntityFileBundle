@@ -1,4 +1,6 @@
 {
   "bundles/entityfile/app.js": "/app.js",
-  "bundles/entityfile/css.css": "/css.css"
+  "bundles/entityfile/css.css": "/css.css",
+  "bundles/entityfile/app.js.map": "/app.js.map",
+  "bundles/entityfile/css.css.map": "/css.css.map"
 }

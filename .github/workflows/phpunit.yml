@@ -6,26 +6,49 @@ on:
     pull_request:
         branches: [main]
 
+permissions:
+    contents: read
+
 jobs:
     phpunit:
-        name: "PHPUnit ${{ matrix.php_version }}"
+        name: "PHPUnit ${{ matrix.php_version }}, Symfony ${{ matrix.symfony }}, ORM ${{ matrix.orm }}"
 
         runs-on: ubuntu-latest
         strategy:
+            fail-fast: false
             matrix:
                 php_version: [8.4]
+                # What composer.json allows: Symfony 7 and 8, ORM 2 and 3 (ORM 2 stops at Symfony 7)
+                include:
+                    -   symfony: "7.4.*"
+                        orm: "^2.12"
+                    -   symfony: "7.4.*"
+                        orm: "^3.0"
+                    -   symfony: "8.*"
+                        orm: "^3.0"
 
         steps:
-            -   uses: actions/checkout@v5
+            -   uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+                with:
+                    persist-credentials: false
 
             -   name: "Setup PHP"
-                uses: shivammathur/setup-php@v2
+                uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
                 with:
                     php-version: ${{ matrix.php_version }}
                     coverage: none
 
+            # Symfony Flex only restricts the versions of the symfony/* packages (SYMFONY_REQUIRE)
+            -   name: "Restrict Symfony and the ORM"
+                run: |
+                    composer global config --no-plugins allow-plugins.symfony/flex true
+                    composer global require --no-interaction --no-progress symfony/flex
+                    composer require --no-update --no-interaction "doctrine/orm:${{ matrix.orm }}"
+
             -   name: "Install dependencies with Composer"
-                run: composer install --no-interaction --no-progress
+                run: composer update --no-interaction --no-progress --prefer-stable
+                env:
+                    SYMFONY_REQUIRE: ${{ matrix.symfony }}
 
             # PHPUnit from composer.json, the version the tests are written for
             -   name: "Run PHPUnit"
