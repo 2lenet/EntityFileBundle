@@ -14,6 +14,7 @@ With this bundle, you can attach files to entities.
   * [Delete a file](#delete-a-file)
   * [Rename or move a file](#rename-or-move-a-file)
   * [Exception handling](#exception-handling)
+* [Upgrade](#upgrade)
 * [Crudit](#crudit)
 
 ## Installation
@@ -396,6 +397,10 @@ $this->em->flush();
 ### Exception handling
 
 https://flysystem.thephpleague.com/docs/usage/exception-handling/
+
+## Upgrade
+
+- From 1.3 to 1.4: see [UPGRADE-1.4.md](UPGRADE-1.4.md).
 
 ## Crudit
 
