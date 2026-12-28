@@ -78,8 +78,14 @@ reports:
     # ...
     included_mime_types:
         - "application/pdf"
-        - "application/vnd.ms-excel.sheet.macroEnabled.12" # xlsm
+        - "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" # the type detected in an xlsm
+        - "application/vnd.ms-excel.sheet.macroEnabled.12"                    # lets the extension xlsm through
 ```
+
+Both types are needed: the type is detected from the contents, and libmagic only sees an Office Open XML workbook (`xl/` in the archive), so it gives an `.xlsm`
+the type of an `.xlsx`. The extension, however, must belong to one of the listed types, and only `xlsm` belongs to the macro-enabled one.
+The type stored and sent as `Content-Type` is the detected one (the `.xlsx` type, or `application/zip` with an older libmagic, which then needs `application/zip` in the list too).
+The same goes for the other Office formats with macros (`docm`, `pptm`...).
 
 Check what your users upload (a macro document is a way to run code on the machine of whoever opens it), and consider `disposition: attachment`.
 
