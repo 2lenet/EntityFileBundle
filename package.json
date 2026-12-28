@@ -7,7 +7,7 @@
         "html-loader": "^5.1.0",
         "sass": "^1.80.0",
         "sass-loader": "^17.0.0",
-        "webpack": "^5.113.0",
+        "webpack": "^5.114.4",
         "webpack-cli": "^7.0.0"
     },
     "dependencies": {
