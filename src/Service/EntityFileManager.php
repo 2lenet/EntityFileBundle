@@ -157,10 +157,9 @@ class EntityFileManager
     {
         // The row first: if the database refuses, the file is still there for the row that stays.
         // The other way round, a row would point to a file that no longer exists.
+        // The stored contents go with the flush: DeleteFilesWithEntityListener removes them once it went through.
         $this->em->remove($entityFile);
         $this->em->flush();
-
-        $this->discard($entityFile);
     }
 
     /**

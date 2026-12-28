@@ -5,9 +5,11 @@ namespace Lle\EntityFileBundle\Tests\DependencyInjection;
 use Lle\EntityFileBundle\Crudit\Brick\EntityFileBrickFactory;
 use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\DependencyInjection\LleEntityFileExtension;
+use Lle\EntityFileBundle\EventListener\DeleteFilesWithEntityListener;
 use Lle\EntityFileBundle\Service\EntityFileLoader;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 
 class LleEntityFileExtensionTest extends TestCase
 {
@@ -51,6 +53,30 @@ class LleEntityFileExtensionTest extends TestCase
 
         self::assertFalse($container->hasDefinition(EntityFileBrickFactory::class));
         self::assertTrue($container->hasDefinition(EntityFileLoader::class));
+    }
+
+    /**
+     * The constructor wants an EntityFileLoader: a closure or any other wrapper would be a TypeError
+     * at the first flush of the application.
+     */
+    public function testListenerIsGivenTheLoaderItsConstructorExpects(): void
+    {
+        $definition = $this->load(["FrameworkBundle" => "x"])->getDefinition(DeleteFilesWithEntityListener::class);
+
+        $arguments = $definition->getArguments();
+        self::assertInstanceOf(Reference::class, $arguments[1]);
+        self::assertSame(EntityFileLoader::class, (string)$arguments[1]);
+
+        $parameter = (new \ReflectionMethod(DeleteFilesWithEntityListener::class, "__construct"))->getParameters()[1];
+        self::assertSame(EntityFileLoader::class, (string)$parameter->getType());
+    }
+
+    public function testListenerIsRegisteredOnTheEventsItHandles(): void
+    {
+        $definition = $this->load(["FrameworkBundle" => "x"])->getDefinition(DeleteFilesWithEntityListener::class);
+
+        $events = array_column($definition->getTag("doctrine.event_listener"), "event");
+        self::assertEqualsCanonicalizing(["onFlush", "postFlush", "onClear"], $events);
     }
 
     /**

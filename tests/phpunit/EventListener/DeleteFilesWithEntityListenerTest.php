@@ -2,12 +2,16 @@
 
 namespace Lle\EntityFileBundle\Tests\EventListener;
 
+use Doctrine\Common\EventManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\EntityRepository;
 use Doctrine\ORM\Event\OnClearEventArgs;
 use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
+use Doctrine\ORM\Events;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Doctrine\ORM\UnitOfWork;
+use Gedmo\SoftDeleteable\SoftDeleteableListener;
 use League\Flysystem\Filesystem;
 use League\Flysystem\FilesystemOperator;
 use League\Flysystem\Local\LocalFilesystemAdapter;
@@ -15,7 +19,6 @@ use Lle\EntityFileBundle\Entity\EntityFile;
 use Lle\EntityFileBundle\EventListener\DeleteFilesWithEntityListener;
 use Lle\EntityFileBundle\Service\EntityFileLoader;
 use Lle\EntityFileBundle\Tests\Fixtures\Report;
-use Lle\EntityFileBundle\Tests\Fixtures\SoftDeletableReport;
 use Psr\Log\LoggerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -167,20 +170,40 @@ class DeleteFilesWithEntityListenerTest extends TestCase
 
     public function testASoftDeleteableEntityKeepsItsFiles(): void
     {
-        $this->deletions = [new SoftDeletableReport(7)];
+        $this->useGedmo(["softDeleteable" => true, "fieldName" => "deletedAt", "hardDelete" => true], null);
         $this->repository->expects(self::never())->method("findBy");
 
-        $this->createListener(["class" => SoftDeletableReport::class])->onFlush(new OnFlushEventArgs($this->em));
+        $this->createListener()->onFlush(new OnFlushEventArgs($this->em));
     }
 
     public function testASoftDeleteableEntityAlreadyMarkedIsReallyDeletedWithItsFiles(): void
     {
-        $report = new SoftDeletableReport(7);
-        $report->deletedAt = new \DateTimeImmutable();
-        $this->deletions = [$report];
+        $this->useGedmo(
+            ["softDeleteable" => true, "fieldName" => "deletedAt", "hardDelete" => true],
+            new \DateTimeImmutable("-1 day"),
+        );
         $this->repository->expects(self::once())->method("findBy")->willReturn([$this->file]);
 
-        $this->createListener(["class" => SoftDeletableReport::class])->onFlush(new OnFlushEventArgs($this->em));
+        $this->createListener()->onFlush(new OnFlushEventArgs($this->em));
+    }
+
+    public function testASoftDeleteableEntityWithoutHardDeleteKeepsItsFilesWhenMarked(): void
+    {
+        $this->useGedmo(
+            ["softDeleteable" => true, "fieldName" => "deletedAt", "hardDelete" => false],
+            new \DateTimeImmutable("-1 day"),
+        );
+        $this->repository->expects(self::never())->method("findBy");
+
+        $this->createListener()->onFlush(new OnFlushEventArgs($this->em));
+    }
+
+    public function testAnEntityThatGedmoDoesNotKnowIsDeletedWithItsFiles(): void
+    {
+        $this->useGedmo([], null);
+        $this->repository->expects(self::once())->method("findBy")->willReturn([$this->file]);
+
+        $this->createListener()->onFlush(new OnFlushEventArgs($this->em));
     }
 
     public function testAFileThatCannotBeRemovedIsLogged(): void
@@ -194,6 +217,26 @@ class DeleteFilesWithEntityListenerTest extends TestCase
 
         $listener->onFlush(new OnFlushEventArgs($this->em));
         $listener->postFlush(new PostFlushEventArgs($this->em));
+    }
+
+    /**
+     * Gedmo is asked about the mapping of the entity: whatever its format, or the class that carries it.
+     *
+     * @param array<string, mixed> $config what SoftDeleteableListener::getConfiguration() answers
+     */
+    private function useGedmo(array $config, ?\DateTimeInterface $deletedAt): void
+    {
+        $gedmo = $this->createMock(SoftDeleteableListener::class);
+        $gedmo->method("getConfiguration")->willReturn($config);
+        $eventManager = new EventManager();
+        $eventManager->addEventListener([Events::onFlush], $gedmo);
+
+        $metadata = $this->createMock(ClassMetadata::class);
+        $metadata->method("getName")->willReturn(Report::class);
+        $metadata->method("getFieldValue")->willReturn($deletedAt);
+
+        $this->em->method("getEventManager")->willReturn($eventManager);
+        $this->em->method("getClassMetadata")->willReturn($metadata);
     }
 
     /**

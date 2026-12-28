@@ -164,7 +164,7 @@ class EntityFileManagerTest extends TestCase
         self::assertSame(42, $this->createManager([])->create($entity, "scan.pdf")->getEntityId());
     }
 
-    public function testDeleteRemovesTheRowBeforeTheContents(): void
+    public function testDeleteRemovesTheRowAndLeavesTheContentsToTheListenerAfterTheFlush(): void
     {
         $calls = [];
         $em = $this->createMock(EntityManagerInterface::class);
@@ -175,14 +175,12 @@ class EntityFileManagerTest extends TestCase
             $calls[] = "flush";
         });
         $storage = $this->createMock(FilesystemOperator::class);
-        $storage->method("delete")->willReturnCallback(function () use (&$calls): void {
-            $calls[] = "storage";
-        });
+        $storage->expects(self::never())->method("delete");
 
         $manager = $this->createManager([], [], $storage, $em);
         $manager->delete($manager->create(new Report(1), "scan.pdf"));
 
-        self::assertSame(["remove", "flush", "storage"], $calls);
+        self::assertSame(["remove", "flush"], $calls);
     }
 
     public function testDeleteKeepsTheContentsWhenTheDatabaseRefuses(): void

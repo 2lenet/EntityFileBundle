@@ -19,8 +19,7 @@ services:
     Lle\EntityFileBundle\EventListener\DeleteFilesWithEntityListener:
         arguments:
             - '@parameter_bag'
-            # a closure: the loader needs the entity manager, which needs this listener
-            - !service_closure '@Lle\EntityFileBundle\Service\EntityFileLoader'
+            - '@Lle\EntityFileBundle\Service\EntityFileLoader'
         tags:
             - { name: doctrine.event_listener, event: onFlush }
             - { name: doctrine.event_listener, event: postFlush }

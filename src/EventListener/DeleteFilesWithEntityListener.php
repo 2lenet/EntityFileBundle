@@ -6,8 +6,8 @@ use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Event\OnClearEventArgs;
 use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
-use Doctrine\Persistence\Proxy;
-use Gedmo\Mapping\Annotation\SoftDeleteable;
+use Doctrine\ORM\Events;
+use Gedmo\SoftDeleteable\SoftDeleteableListener;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Lle\EntityFileBundle\Service\EntityFileLoader;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
@@ -69,7 +69,7 @@ class DeleteFilesWithEntityListener
                     continue;
                 }
 
-                if ($this->isSoftDeleted($entity)) {
+                if ($this->isSoftDeleted($em, $entity)) {
                     continue;
                 }
 
@@ -129,30 +129,32 @@ class DeleteFilesWithEntityListener
     }
 
     /**
-     * A Gedmo SoftDeleteable entity is not deleted by remove(): it is only marked, and can be restored.
-     * Its files stay. Once it is marked, the next remove() is a real deletion (unless "hardDelete" is off).
+     * A Gedmo SoftDeleteable entity is not deleted by remove(): it is only marked, and can be restored. Its files stay.
+     * Gedmo is asked, not the mapping: it knows every format (attributes, annotations, XML, YAML) and the inheritance.
+     * Like Gedmo, a remove() of an entity that is already marked (and "hardDelete" on) is a real deletion.
      */
-    private function isSoftDeleted(object $entity): bool
+    private function isSoftDeleted(EntityManagerInterface $em, object $entity): bool
     {
-        if (!class_exists(SoftDeleteable::class)) {
-            return false;
+        foreach ($em->getEventManager()->getListeners(Events::onFlush) as $listener) {
+            if (!$listener instanceof SoftDeleteableListener) {
+                continue;
+            }
+
+            $metadata = $em->getClassMetadata($entity::class);
+            $config = $listener->getConfiguration($em, $metadata->getName());
+
+            if (empty($config["softDeleteable"])) {
+                continue;
+            }
+
+            $deletedAt = $metadata->getFieldValue($entity, $config["fieldName"]);
+            $reallyDeleted = !empty($config["hardDelete"])
+                && $deletedAt instanceof \DateTimeInterface
+                && $deletedAt <= new \DateTimeImmutable();
+
+            return !$reallyDeleted;
         }
 
-        // the real class: a proxy does not carry the attributes of its parent
-        $class = new \ReflectionClass($entity instanceof Proxy ? (get_parent_class($entity) ?: $entity::class) : $entity::class);
-        $attributes = $class->getAttributes(SoftDeleteable::class);
-
-        if ($attributes === []) {
-            return false;
-        }
-
-        $softDeleteable = $attributes[0]->newInstance();
-
-        if (!$softDeleteable->hardDelete) {
-            return true;
-        }
-
-        return !$class->hasProperty($softDeleteable->fieldName)
-            || $class->getProperty($softDeleteable->fieldName)->getValue($entity) === null;
+        return false;
     }
 }
