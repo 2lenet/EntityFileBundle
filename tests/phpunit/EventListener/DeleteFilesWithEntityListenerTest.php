@@ -53,6 +53,10 @@ class DeleteFilesWithEntityListenerTest extends TestCase
         $unitOfWork = $this->createMock(UnitOfWork::class);
         $unitOfWork->method("getScheduledEntityDeletions")->willReturnCallback(fn () => $this->deletions);
         $this->em->method("getUnitOfWork")->willReturn($unitOfWork);
+        // like the real unit of work: what is removed is scheduled for deletion
+        $this->em->method("remove")->willReturnCallback(function (object $object): void {
+            $this->deletions[] = $object;
+        });
     }
 
     protected function tearDown(): void

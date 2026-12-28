@@ -179,11 +179,12 @@ class EntityFileControllerTest extends TestCase
     public function testActionIsAllowedWhenTheParentIsGranted(string $action): void
     {
         $this->rolesGrantedOnReport = [self::roleOf($action)];
+        // A deletion removes the row and flushes: the contents are removed by DeleteFilesWithEntityListener
+        $this->em->expects(self::isRead($action) ? self::never() : self::once())->method("remove")->with($this->entityFile);
 
         $response = $this->callAction($action);
 
         self::assertInstanceOf(self::isRead($action) ? StreamedResponse::class : Response::class, $response);
-        self::assertSame(!self::isRead($action), !$this->storage->fileExists(self::CONFIG . "/" . self::FILE_PATH));
     }
 
     #[DataProvider("provideActions")]
