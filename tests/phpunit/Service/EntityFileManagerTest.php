@@ -309,6 +309,43 @@ class EntityFileManagerTest extends TestCase
         self::assertSame(EntityFileManager::MAX_PATH_LENGTH, strlen((string)$path));
     }
 
+    /**
+     * The example of UPGRADE-1.4.md: an xlsm is detected as an xlsx from its contents, and its extension must belong to a listed type.
+     */
+    public function testIncludedMimeTypesCanAcceptAMacroWorkbookWithBothTypes(): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            self::markTestSkipped("ext-zip is needed to build a workbook.");
+        }
+
+        $path = tempnam(sys_get_temp_dir(), "xlsm");
+        $zip = new \ZipArchive();
+        $zip->open((string)$path, \ZipArchive::OVERWRITE);
+        $zip->addFromString("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>');
+        $zip->addFromString("xl/workbook.xml", '<?xml version="1.0"?><workbook/>');
+        $zip->addFromString("xl/vbaProject.bin", "macros");
+        $zip->close();
+        $workbook = new UploadedFile((string)$path, "budget.xlsm", null, null, true);
+
+        $xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        $xlsm = "application/vnd.ms-excel.sheet.macroEnabled.12";
+
+        try {
+            // libmagic older than the detection of Office Open XML says application/zip: nothing to check then
+            if ((new File((string)$path))->getMimeType() !== $xlsx) {
+                self::markTestSkipped("This libmagic does not detect an Office Open XML workbook.");
+            }
+
+            self::assertTrue($this->createManager(["application/pdf", $xlsx, $xlsm])->isAllowed($workbook));
+            // the extension xlsm belongs to none of these types
+            self::assertFalse($this->createManager(["application/pdf", $xlsx])->isAllowed($workbook));
+            // the detected type is not listed
+            self::assertFalse($this->createManager(["application/pdf", $xlsm])->isAllowed($workbook));
+        } finally {
+            unlink((string)$path);
+        }
+    }
+
     public function testIncludedMimeTypesRefuseAnExtensionHiddenByTrailingDotsAndSpaces(): void
     {
         $manager = $this->createManager(["image/gif"]);
