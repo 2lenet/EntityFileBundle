@@ -140,6 +140,15 @@ flysystem:
 `class` and `entity_file_class` must be existing classes (`entity_file_class` implementing `EntityFileInterface`), and `disposition` must be `inline` or `attachment`:
 a mistake is now an error at `cache:clear`, not at the first request.
 
+#### Upgrade from 1.3: breaking change, roles are checked on two subjects
+
+> :warning: **Breaking change for the applications that have voters.** Reading, downloading and deleting a file now check the role against the entity the file is attached
+> (`class` of the configuration) **and** against the `EntityFile` itself; `role_write` is checked against the entity. Before, only the `EntityFile` was checked.
+> A voter that supports only one of the two subjects (for example a `CLIENT_FILES` attribute handled for the client only) makes every other voter abstain on the other subject:
+> Symfony then denies by default, and reads and deletions that worked answer 403.
+> Make your voters accept both subjects (`$subject instanceof Client || $subject instanceof EntityFileInterface`, the file giving its client through `entityId`),
+> and test every role of `role`, `role_write` and `role_delete` before deploying.
+
 #### Upgrade from 1.3: unique path
 
 The table `lle_entity_file` gets a unique index on `(config_name, path)`. Generate and run a migration (`make:migration`): it fails if two rows already share a path,
@@ -148,6 +157,10 @@ which the old `time()_name` paths allowed when two files of the same name were s
 SELECT config_name, path, COUNT(*) FROM lle_entity_file GROUP BY config_name, path HAVING COUNT(*) > 1;
 ```
 Those rows share one stored file (the second upload overwrote the first one): decide which one to keep. If you use your own `entity_file_class`, add the same index to it.
+
+> :warning: On an old MySQL or MariaDB whose index keys are limited to 767 bytes (`innodb_large_prefix` off, `COMPACT` or `REDUNDANT` row format),
+> an index on `(config_name, path)` in `utf8mb4` (2 x 255 x 4 bytes, about 2 KB) fails. Use `DYNAMIC` rows (3072 bytes, the default since MySQL 5.7.9 and MariaDB 10.2),
+> or shorten the columns, before running the migration.
 
 #### Upgrade from 1.3: permissions of the existing files
 
@@ -231,12 +244,14 @@ By default the bundle sets no limit: only `upload_max_filesize` and `post_max_si
 ```yaml
 operation_reports:
     # ...
-    max_size: 5242880 # bytes (5 MB), per file
+    max_size: 5242880 # bytes (5 MiB), per file
     max_files: 10     # per entity
 ```
 A file that is too large is refused with a 413, an entity that already has `max_files` files with a 422. The browser (Dropzone) only displays the error, it is not a control.
 
-A file name longer than 222 characters is refused with a 400: the stored path, with its random prefix, must fit in the 255 characters of the `path` column.
+`max_files` is a soft limit: the count and the insertion are not atomic, so simultaneous uploads can go a little over it. Do not rely on it for a hard quota.
+
+A file name longer than 222 **bytes** (not characters: an accented letter takes two or more) is refused with a 400: the stored path, with its random prefix, must fit in the 255 bytes of a file name and the `path` column.
 Files are written to the storage as a stream, and a file that could not be saved in the database is removed from the storage again.
 
 ### Restrict accepted file types
@@ -347,6 +362,13 @@ $manager->readStream($file);
 
 When an entity is removed with the ORM (`$em->remove($entity)`), the files of every configuration whose `class` it is are removed too: the rows in the same flush,
 the stored contents once the flush went through. Disable it for a configuration with `delete_with_entity: false`.
+
+What is deleted is decided when the flush runs, from what it really deletes: an entity that was removed and then persisted again or detached (`$em->clear()`) keeps its files.
+An `EntityFile` that you remove yourself (`$em->remove($file)`) loses its stored contents too. If a content cannot be removed, a warning is logged (PSR logger) and it stays orphaned.
+
+> :warning: **Soft delete:** an entity with Gedmo `SoftDeleteable` is only marked as deleted by `remove()`, so its files are **kept**, and are removed when it is really deleted
+> (a second `remove()` once it is marked, unless `hardDelete: false`). Other soft delete mechanisms are not detected: set `delete_with_entity: false` for them.
+> The rows and contents of a file that was removed are not recoverable.
 
 A DQL or SQL `DELETE`, a `TRUNCATE` or a database cascade trigger nothing: delete the files yourself (`$manager->get($entity)` then `$manager->delete($file)`) before.
 

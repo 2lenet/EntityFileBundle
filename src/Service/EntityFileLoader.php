@@ -3,6 +3,7 @@
 namespace Lle\EntityFileBundle\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 
@@ -12,6 +13,7 @@ class EntityFileLoader
         private ParameterBagInterface $parameters,
         private ServiceLocator $storageLocator,
         private EntityManagerInterface $em,
+        private ?LoggerInterface $logger = null,
     )
     {
     }
@@ -22,7 +24,8 @@ class EntityFileLoader
             $this->parameters,
             $this->storageLocator,
             $this->em,
-            $configName
+            $configName,
+            $this->logger,
         );
     }
 }

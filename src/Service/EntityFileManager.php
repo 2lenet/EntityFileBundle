@@ -8,6 +8,7 @@ use Lle\EntityFileBundle\DependencyInjection\Configuration;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
 use Lle\EntityFileBundle\Exception\EntityFileException;
 use Lle\EntityFileBundle\Exception\FileTypeNotAllowedException;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\DependencyInjection\ServiceLocator;
 use Symfony\Component\HttpFoundation\File\File;
@@ -44,6 +45,7 @@ class EntityFileManager
         ServiceLocator                 $storageLocator,
         private EntityManagerInterface $em,
         private string                 $configName,
+        private ?LoggerInterface       $logger = null,
     )
     {
         /** @var array<string, array<string, mixed|class-string>> $configurations */
@@ -260,15 +262,20 @@ class EntityFileManager
     }
 
     /**
-     * Remove the stored contents of an EntityFile that has no row in the database (the flush failed).
-     * Never throws: it runs while another error is being handled.
+     * Remove the stored contents of an EntityFile that has no row in the database (the flush failed, or the row is gone).
+     * Never throws, a failure is logged as a warning: it runs while another error is being handled.
      */
     public function discard(EntityFileInterface $entityFile): void
     {
         try {
             $this->storage->delete($this->configName . "/" . $entityFile->getPath());
-        } catch (\Throwable) {
-            // nothing more can be done, and the original error matters more
+        } catch (\Throwable $exception) {
+            // Nothing more can be done, and the original error matters more: but the content stays orphaned
+            $this->logger?->warning("The stored file of an EntityFile could not be removed.", [
+                "configName" => $this->configName,
+                "path" => $entityFile->getPath(),
+                "exception" => $exception,
+            ]);
         }
     }
 

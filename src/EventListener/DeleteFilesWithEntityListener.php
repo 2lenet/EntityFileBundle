@@ -3,69 +3,100 @@
 namespace Lle\EntityFileBundle\EventListener;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Event\OnClearEventArgs;
+use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
-use Doctrine\Persistence\Event\LifecycleEventArgs;
+use Doctrine\Persistence\Proxy;
+use Gedmo\Mapping\Annotation\SoftDeleteable;
 use Lle\EntityFileBundle\Entity\EntityFileInterface;
-use Lle\EntityFileBundle\Service\EntityFileManager;
+use Lle\EntityFileBundle\Service\EntityFileLoader;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
-use Symfony\Component\DependencyInjection\ServiceLocator;
 
 /**
  * Removes the files of an entity that is removed (see the "delete_with_entity" option): the rows with it,
  * in the same flush, and the stored contents once the flush went through.
  *
+ * Everything is decided in onFlush, from what the flush is really going to delete: an entity that was removed and
+ * then persisted again or detached ($em->clear()) keeps its files. The stored contents of any EntityFile whose
+ * removal is flushed go too, even when the application removed it directly.
+ *
  * Only for what goes through the ORM: a DQL or SQL DELETE triggers nothing, and neither does a database cascade.
  */
 class DeleteFilesWithEntityListener
 {
-    /** @var array<int, array{EntityManagerInterface, string, EntityFileInterface}> */
-    private array $removed = [];
+    /**
+     * The files whose removal the current flush of each entity manager is going to commit.
+     * Weak: nothing is kept for an entity manager that is gone (a failed flush closes it).
+     *
+     * @var \WeakMap<EntityManagerInterface, list<EntityFileInterface>>
+     */
+    private \WeakMap $removed;
 
     public function __construct(
         private ParameterBagInterface $parameters,
-        private ServiceLocator $storageLocator,
+        private EntityFileLoader $loader,
     )
     {
+        $this->removed = new \WeakMap();
     }
 
-    public function preRemove(LifecycleEventArgs $args): void
+    public function onFlush(OnFlushEventArgs $args): void
     {
-        $entity = $args->getObject();
         $em = $args->getObjectManager();
+        $uow = $em->getUnitOfWork();
 
-        if ($entity instanceof EntityFileInterface || !$em instanceof EntityManagerInterface) {
-            return;
-        }
-
-        $entityId = method_exists($entity, "getId") ? $entity->getId() : null;
-        if ($entityId === null) {
-            return;
-        }
+        // Whatever a previous flush that failed left is not going to be committed
+        unset($this->removed[$em]);
 
         /** @var array<string, array<string, mixed>> $configurations */
         $configurations = $this->parameters->get("lle.entity_file.configurations");
 
-        foreach ($configurations as $configName => $config) {
-            /** @var class-string $class */
-            $class = $config["class"];
-
-            if (!($config["delete_with_entity"] ?? true) || !$entity instanceof $class) {
+        foreach ($uow->getScheduledEntityDeletions() as $entity) {
+            if ($entity instanceof EntityFileInterface) {
                 continue;
             }
 
-            /** @var class-string $entityFileClass */
-            $entityFileClass = $config["entity_file_class"];
-
-            /** @var EntityFileInterface[] $files */
-            $files = $em->getRepository($entityFileClass)->findBy([
-                "configName" => $configName,
-                "entityId" => $entityId,
-            ]);
-
-            foreach ($files as $file) {
-                $em->remove($file);
-                $this->removed[] = [$em, $configName, $file];
+            $entityId = method_exists($entity, "getId") ? $entity->getId() : null;
+            if ($entityId === null) {
+                continue;
             }
+
+            foreach ($configurations as $configName => $config) {
+                /** @var class-string $class */
+                $class = $config["class"];
+
+                if (!($config["delete_with_entity"] ?? true) || !$entity instanceof $class) {
+                    continue;
+                }
+
+                if ($this->isSoftDeleted($entity)) {
+                    continue;
+                }
+
+                /** @var class-string $entityFileClass */
+                $entityFileClass = $config["entity_file_class"];
+
+                /** @var EntityFileInterface[] $files */
+                $files = $em->getRepository($entityFileClass)->findBy([
+                    "configName" => $configName,
+                    "entityId" => $entityId,
+                ]);
+
+                foreach ($files as $file) {
+                    $em->remove($file);
+                }
+            }
+        }
+
+        $removed = [];
+        foreach ($uow->getScheduledEntityDeletions() as $entity) {
+            if ($entity instanceof EntityFileInterface) {
+                $removed[] = $entity;
+            }
+        }
+
+        if ($removed !== []) {
+            $this->removed[$em] = $removed;
         }
     }
 
@@ -74,19 +105,54 @@ class DeleteFilesWithEntityListener
      */
     public function postFlush(PostFlushEventArgs $args): void
     {
-        $removed = $this->removed;
-        $this->removed = [];
+        $em = $args->getObjectManager();
+        $removed = $this->removed[$em] ?? [];
+        unset($this->removed[$em]);
 
-        foreach ($removed as $entry) {
-            [$em, $configName, $file] = $entry;
+        /** @var array<string, array<string, mixed>> $configurations */
+        $configurations = $this->parameters->get("lle.entity_file.configurations");
 
-            // another entity manager flushes later
-            if ($em !== $args->getObjectManager()) {
-                $this->removed[] = $entry;
+        foreach ($removed as $file) {
+            $configName = $file->getConfigName();
+
+            if ($configName === null || !isset($configurations[$configName])) {
                 continue;
             }
 
-            (new EntityFileManager($this->parameters, $this->storageLocator, $em, $configName))->discard($file);
+            $this->loader->get($configName)->discard($file);
         }
+    }
+
+    public function onClear(OnClearEventArgs $args): void
+    {
+        unset($this->removed[$args->getObjectManager()]);
+    }
+
+    /**
+     * A Gedmo SoftDeleteable entity is not deleted by remove(): it is only marked, and can be restored.
+     * Its files stay. Once it is marked, the next remove() is a real deletion (unless "hardDelete" is off).
+     */
+    private function isSoftDeleted(object $entity): bool
+    {
+        if (!class_exists(SoftDeleteable::class)) {
+            return false;
+        }
+
+        // the real class: a proxy does not carry the attributes of its parent
+        $class = new \ReflectionClass($entity instanceof Proxy ? (get_parent_class($entity) ?: $entity::class) : $entity::class);
+        $attributes = $class->getAttributes(SoftDeleteable::class);
+
+        if ($attributes === []) {
+            return false;
+        }
+
+        $softDeleteable = $attributes[0]->newInstance();
+
+        if (!$softDeleteable->hardDelete) {
+            return true;
+        }
+
+        return !$class->hasProperty($softDeleteable->fieldName)
+            || $class->getProperty($softDeleteable->fieldName)->getValue($entity) === null;
     }
 }

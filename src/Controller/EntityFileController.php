@@ -28,7 +28,7 @@ class EntityFileController extends AbstractController
     private const REFUSED_TYPE_MESSAGE = "This file type is not accepted.";
     private const REFUSED_TYPE_WITH_EXTENSIONS_MESSAGE = "This file type is not accepted. Accepted extensions: %extensions%.";
 
-    private const NAME_TOO_LONG_MESSAGE = "This file name is too long: %max% characters at most.";
+    private const NAME_TOO_LONG_MESSAGE = "This file name is too long: %max% bytes at most.";
     private const TOO_LARGE_MESSAGE = "This file is too large: %max% at most.";
     private const UPLOAD_FAILED_MESSAGE = "This file could not be uploaded.";
     private const TOO_MANY_FILES_MESSAGE = "This entity cannot have more than %max% files.";
@@ -300,7 +300,7 @@ class EntityFileController extends AbstractController
 
     private function formatSize(int $bytes): string
     {
-        return round($bytes / 1048576, 1) . " MB";
+        return round($bytes / 1048576, 1) . " MiB";
     }
 
     private function getRefusedTypeResponse(EntityFileManager $manager): JsonResponse
