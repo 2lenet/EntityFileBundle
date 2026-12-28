@@ -1,7 +1,7 @@
 {
     "name": "entity-file-bundle-assets",
     "devDependencies": {
-        "@babel/core": "^8.0.0",
+        "@babel/core": "^8.1.9",
         "@babel/preset-env": "^8.0.0",
         "@symfony/webpack-encore": "^7.2.1",
         "html-loader": "^5.1.0",
